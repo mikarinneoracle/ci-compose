@@ -24,6 +24,9 @@ const dockerComposeParser = require('./server/utils/docker-compose-parser');
 const yaml = require('js-yaml');
 const configStore = require('./server/config-store');
 const ContainerPortTags = require('./public/js/container-port-tags');
+const autoscaling = require('./server/autoscaling/model');
+const { registerRoutes: registerAutoscalingRoutes } = require('./server/autoscaling/routes');
+const { setupControllerPolicies } = require('./server/autoscaling/policies');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -1326,12 +1329,28 @@ app.post('/api/oci/container-instances/validate', async (req, res) => {
   }
 });
 
+registerAutoscalingRoutes(app, { getScope: getConfigurationScope, getRequestConfig: getOCIRequestConfig,
+  createProvider: createOCIProviderWithRegion, createClients: createOCIClients });
+
 // Container Instances - Create Container Instance
 app.post('/api/oci/container-instances', async (req, res) => {
   let createSummary;
 
   try {
     const requestConfig = getOCIRequestConfig(req);
+    if ((req.body.containers || []).some(c => c.displayName === autoscaling.CONTROLLER_NAME) || req.body.freeformTags?.[autoscaling.GROUP_TAG]) {
+      return res.status(400).json({ success: false, error: 'Autoscaling group metadata and controller containers are managed automatically; do not restore or clone them manually' });
+    }
+    if (req.body.autoscaling?.enabled) {
+      const { configuration, compartmentId } = getConfigurationScope(req);
+      if (compartmentId !== req.body.compartmentId) return res.status(403).json({ success: false, error: 'Deployment compartment does not match the selected configuration' });
+      const planned = autoscaling.normalizeSettings(req.body.autoscaling, { compartmentId, region: configuration.config.region });
+      const saved = autoscaling.normalizeSettings(configuration.projectResources?.autoscaling, { compartmentId, region: configuration.config.region });
+      if (JSON.stringify(planned) !== JSON.stringify(saved)) return res.status(409).json({ success: false, error: 'Save the reviewed autoscaling configuration before creating the master' });
+      if (requestConfig.region && requestConfig.region !== planned.region) return res.status(400).json({ success: false, error: 'Autoscaling region must match the selected configuration' });
+      requestConfig.region = planned.region;
+      req.body.autoscaling = planned;
+    }
     const clients = createOCIClients(requestConfig);
     const {
       identityClient,
@@ -1554,7 +1573,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
 
     // Build container instance configuration. FSS volumes use a raw REST fallback below
     // because the bundled SDK version predates OCI_FSS_FILE_SYSTEM volume models.
-    const containerInstanceDetails = {
+    let containerInstanceDetails = {
       displayName: displayName,
       compartmentId: compartmentId,
       availabilityDomain: availabilityDomain,
@@ -1643,6 +1662,10 @@ app.post('/api/oci/container-instances', async (req, res) => {
     // Ports should be specified in the container configuration if needed
     // We skip ingressIps in the creation request
 
+    if (req.body.autoscaling?.enabled) {
+      containerInstanceDetails = autoscaling.prepareMaster(containerInstanceDetails, req.body.autoscaling, { region: req.body.autoscaling.region });
+    }
+
     const createContainerInstanceRequest = {
       createContainerInstanceDetails: containerInstanceDetails
     };
@@ -1653,10 +1676,22 @@ app.post('/api/oci/container-instances', async (req, res) => {
       ? await createContainerInstanceRaw(requestConfig, containerInstancesClient, containerInstanceDetails)
       : await containerInstancesClient.createContainerInstance(createContainerInstanceRequest);
     
-    res.json({
-      success: true,
-      data: response.containerInstance
-    });
+    let controllerPolicies;
+    const warnings = [];
+    if (req.body.autoscaling?.enabled && req.body.autoscaling.automatePolicies) {
+      const controller = containerInstanceDetails.containers.find(c => c.displayName === autoscaling.CONTROLLER_NAME);
+      const settings = JSON.parse(controller.environmentVariables.CI_COMPOSE_AUTOSCALING);
+      try {
+        controllerPolicies = await setupControllerPolicies(settings, { ...response.containerInstance,
+          compartmentId: containerInstanceDetails.compartmentId, freeformTags: containerInstanceDetails.freeformTags },
+          createOCIProviderWithRegion(requestConfig), identityClient);
+      } catch (error) {
+        // The master already exists. Do not hide its successful creation or retry the entire deployment.
+        warnings.push('Master created, but controller IAM setup failed. Use Configure controller IAM in the master details to retry after checking IAM privileges.');
+        console.error(`Controller IAM setup failed (${error.statusCode || error.code || 'error'})`);
+      }
+    }
+    res.json({ success: true, data: response.containerInstance, ...(controllerPolicies ? { controllerPolicies } : {}), ...(warnings.length ? { warnings } : {}) });
   } catch (error) {
     console.error('Error creating container instance:', error);
     if (createSummary) {
@@ -1708,6 +1743,11 @@ app.delete('/api/oci/container-instances/:instanceId', async (req, res) => {
   try {
     const { containerInstancesClient } = createOCIClients(getOCIRequestConfig(req));
     const instanceId = req.params.instanceId;
+
+    const existing = await containerInstancesClient.getContainerInstance({ containerInstanceId: instanceId });
+    if (existing.containerInstance.freeformTags?.[autoscaling.ROLE_TAG] === 'master' && req.query.preserveAutoscalingChildren !== 'true') {
+      return res.status(409).json({ success: false, error: 'Deleting an autoscaling master stops scaling and leaves its children and load balancer running. Explicit preserveAutoscalingChildren=true acknowledgement is required.' });
+    }
 
     const deleteContainerInstanceRequest = {
       containerInstanceId: instanceId
@@ -2632,6 +2672,9 @@ app.post('/api/docker-compose/export', async (req, res) => {
     });
   }
 });
+
+app.get('/autoscaling-nginx.html', (req, res) => res.sendFile(path.join(__dirname, 'labs', 'autoscaling-nginx.html')));
+app.use('/lab-assets/autoscaling-nginx', express.static(path.join(__dirname, 'labs', 'autoscaling-nginx')));
 
 // Serve labs HTML files
 app.get('/labs.html', (req, res) => {

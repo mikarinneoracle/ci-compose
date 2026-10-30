@@ -85,6 +85,15 @@
 
                     <!-- Right Column: Ports, Volumes and File Systems -->
                     <div class="col-md-4">
+                        <div class="card shadow mb-4 resource-card" id="autoscalingCard">
+                            <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
+                                <h3 class="mb-0 fs-5"><i class="bi bi-diagram-3"></i> Load Balancing &amp; Autoscaling</h3>
+                                <div class="d-flex align-items-center gap-1"><button type="button" class="btn btn-dark btn-sm" onclick="showAutoscalingSettings()">Configure</button><button type="button" class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize Load Balancing and Autoscaling" onclick="toggleResourceCard('autoscalingCard')"><i class="bi bi-dash-lg" aria-hidden="true"></i></button></div>
+                            </div>
+                            <div class="card-body" id="autoscalingCardContent"><p class="text-muted mb-0">Not configured</p></div>
+                            <div class="card-footer bg-light"><small class="text-muted">Automate LB/NLB setup with or without replica scaling. Controller runs in the master only.</small></div>
+                        </div>
+
                         <!-- Ports Card -->
                         <div class="card shadow mb-4 resource-card" id="portsCard">
                             <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
@@ -173,6 +182,57 @@
                         </div>
                     </div>
                 </div>
+
+                        <div class="modal fade" id="autoscalingSettingsModal" tabindex="-1" aria-labelledby="autoscalingSettingsTitle">
+                            <div class="modal-dialog modal-lg"><div class="modal-content">
+                                <div class="modal-header bg-success text-white"><h5 class="modal-title" id="autoscalingSettingsTitle">Load Balancing &amp; Autoscaling</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                                <div class="modal-body"><form id="autoscalingSettingsForm">
+                                            <!-- Autoscaling is opt-in and runs only in the master. -->
+                                            <div class="mb-4 border rounded p-3">
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="asEnabled" onchange="toggleAutoscalingForm()">
+                                                    <label class="form-check-label fw-bold" for="asEnabled">Enable load balancing (master controller)</label>
+                                                </div>
+                                                <p class="text-muted small">Configure automatic LB/NLB creation and backend registration. Automatic replica creation is optional. These settings apply to new master deployments.</p>
+                                                <fieldset id="autoscalingFields" disabled hidden>
+                                                    <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="asScaleOut" onchange="toggleAutoscalingForm()"><label class="form-check-label" for="asScaleOut">Enable automatic scale-out</label></div>
+                                                    <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="asPolicies"><label class="form-check-label" for="asPolicies">Automatically create master-specific controller IAM policies at deployment</label><div class="small text-muted">Uses the selected OCI profile's IAM privileges. Application sidecar permissions are configured separately.</div></div>
+                                                    <div class="row g-3">
+                                                        <div class="col-md-6"><label for="asImage" class="form-label">Controller image (built for the selected architecture)</label><input id="asImage" type="text" class="form-control" value="mikarinneoracle/ci-sidecar-autoscaler:0.1.0" required></div>
+                                                        <div class="col-md-6"><label for="asContainer" class="form-label">Application container</label><input id="asContainer" class="form-control" list="asContainerNames" required onchange="updateAutoscalingPort()" placeholder="nginx"><datalist id="asContainerNames"></datalist></div>
+                                                        <div class="col-md-6"><label for="asType" class="form-label">Load balancer type</label><select id="asType" class="form-select" onchange="toggleAutoscalingForm()"><option value="lb">OCI Load Balancer</option><option value="nlb">OCI Network Load Balancer</option></select></div>
+                                                        <div class="col-md-6"><label for="asMode" class="form-label">Load balancer</label><select id="asMode" class="form-select" onchange="toggleAutoscalingForm()"><option value="new">Create a new load balancer</option><option value="existing">Use an existing load balancer</option></select></div>
+                                                        <div class="col-12" id="asExisting"><label for="asLbId" class="form-label">Existing LB/NLB OCID</label><input id="asLbId" class="form-control" required><small class="text-muted">The selected backend set and its listener must already exist in the same compartment and region.</small></div>
+                                                        <div class="col-12" id="asNew"><div class="row g-3">
+                                                        <div class="col-md-6"><label for="asLbName" class="form-label">New load balancer name</label><input id="asLbName" type="text" class="form-control" value="" required></div>
+                                                        <div class="col-md-6"><label for="asSubnets" class="form-label">Load balancer subnet OCIDs (comma separated)</label><input id="asSubnets" type="text" class="form-control" value="" required></div>
+                                                        <div class="col-md-6"><label for="asPrivate" class="form-label">Load balancer visibility</label><select id="asPrivate" class="form-select" ><option value="false">Public</option><option value="true">Private</option></select></div>
+                                                        <div class="col-md-6"><label for="asListenerPort" class="form-label">Listener port</label><input id="asListenerPort" type="number" class="form-control" value="80" required min="1" max="65535"></div>
+                                                        <div class="col-md-6"><label for="asMinBandwidth" class="form-label">LB minimum bandwidth (Mbps)</label><input id="asMinBandwidth" type="number" class="form-control" value="10" required min="10" max="8000"></div>
+                                                        <div class="col-md-6"><label for="asMaxBandwidth" class="form-label">LB maximum bandwidth (Mbps)</label><input id="asMaxBandwidth" type="number" class="form-control" value="100" required min="10" max="8000"></div>
+                                                        </div></div>
+                                                        <div class="col-md-6"><label for="asProtocol" class="form-label">Listener protocol</label><select id="asProtocol" class="form-select" onchange="toggleAutoscalingForm()" ><option value="HTTP">HTTP</option><option value="TCP">TCP</option><option value="UDP">UDP</option></select></div>
+                                                        <div class="col-md-6"><label for="asBackendSet" class="form-label">Backend set name</label><input id="asBackendSet" type="text" class="form-control" value="app" required pattern="[A-Za-z0-9_-]{1,32}"></div>
+                                                        <div class="col-md-6"><label for="asBackendPort" class="form-label">Application backend port</label><input id="asBackendPort" type="number" class="form-control" value="" required min="1" max="65535"></div>
+                                                        <div class="col-md-6"><label for="asHealthPort" class="form-label">HTTP readiness port</label><input id="asHealthPort" type="number" class="form-control" value="" required min="1" max="65535"></div>
+                                                        <div class="col-md-6"><label for="asHealthPath" class="form-label">HTTP readiness path</label><input id="asHealthPath" type="text" class="form-control" value="/ready" required></div>
+                                                        <div class="col-md-6"><label for="asHealthStatus" class="form-label">Readiness HTTP status</label><input id="asHealthStatus" type="number" class="form-control" value="200" required min="200" max="399"></div>
+                                                        <div class="col-md-6"><label for="asSource" class="form-label">Scaling signal</label><select id="asSource" class="form-select" onchange="toggleAutoscalingForm()"><option value="httpProbe">Own HTTP response-time probe</option><option value="lbMetrics">OCI LB HTTP response-time metrics</option></select></div>
+                                                        <div class="col-md-6"><label for="asProbePath" class="form-label">Response-time probe path</label><input id="asProbePath" type="text" class="form-control" value="/" required></div>
+                                                        <div class="col-md-6"><label for="asThreshold" class="form-label">Mean response-time threshold (ms)</label><input id="asThreshold" type="number" class="form-control" value="500" required min="1" max="60000"></div>
+                                                        <div class="col-md-6"><label for="asWindows" class="form-label">Consecutive one-minute windows</label><input id="asWindows" type="number" class="form-control" value="3" required min="1" max="10"></div>
+                                                        <div class="col-md-6"><label for="asMinRequests" class="form-label">Minimum requests/minute (LB metrics)</label><input id="asMinRequests" type="number" class="form-control" value="60" required min="1" max="1000000"></div>
+                                                        <div class="col-md-6"><label for="asMin" class="form-label">Minimum replicas, including master</label><input id="asMin" type="number" class="form-control" value="1" required min="1" max="100"></div>
+                                                        <div class="col-md-6"><label for="asMax" class="form-label">Maximum replicas, including master</label><input id="asMax" type="number" class="form-control" value="4" required min="1" max="100"></div>
+                                                        <div class="col-md-6"><label for="asCooldown" class="form-label">Cooldown after a replica becomes healthy (seconds)</label><input id="asCooldown" type="number" class="form-control" value="300" required min="30" max="86400"></div>
+                                                    </div>
+                                                    <p class="small text-muted mt-3 mb-0">Scaling adds one replica at a time and never removes replicas automatically. Master metadata is stored in OCI tags. HTTP readiness is required even for TCP/UDP services. Reserve 0.5 GB memory and 0.25 vCPU for the controller. New load balancers use plaintext HTTP/TCP/UDP; use an existing HTTPS listener for TLS termination.</p>
+                                                </fieldset>
+                                            </div>
+
+                                </form></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button><button type="button" class="btn btn-primary" onclick="saveAutoscalingSettings()">Save configuration</button></div>
+                            </div></div>
+                        </div>
 
                         <!-- Container Instance Details Modal -->
                         <div class="modal fade" id="containerInstanceModal" tabindex="-1">
@@ -278,6 +338,8 @@
                                                 </div>
                                             </div>
                                             
+                                            <div class="alert alert-light border mb-4" id="createAutoscalingSummary">Load balancing is not configured. Configure it in the Load Balancing &amp; Autoscaling card before creating a master.</div>
+
                                             <!-- Containers -->
                                             <div class="mb-4">
                                                 <div class="d-flex justify-content-between align-items-center mb-3">
@@ -1386,6 +1448,7 @@ oci resource-manager job create-apply-job \
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <!-- Custom JS -->
     <script src="js/container-port-tags.js"></script>
+    <script src="js/autoscaling.js"></script>
     <script src="js/main.js"></script>
 </body>
 </html>

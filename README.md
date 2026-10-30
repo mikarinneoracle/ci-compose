@@ -11,6 +11,7 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 ## Features
 
 - Create and manage OCI Container Instances
+- Automate OCI LB/NLB setup with optional master-controlled upward autoscaling
 - Configure containers with custom images, sidecars, resource limits, and environment variables
 - Manage sidecars from the Sidecar Gallery (stock and custom sidecars)
 - Configure networking with port mappings and subnet selection. Subnet security lists are not modified automatically and must be updated manually as required.
@@ -26,6 +27,18 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 - Use the repository-scoped Codex Skills workflow for selected-configuration REST operations that stay visible in the UI
 
 > **No Lock-in:** Everything created with CI Compose is a standard OCI Container Instance. You can stop using CI Compose at any time and continue managing your container instances directly through the OCI Console, CLI, or any other OCI-compatible tool. There is no vendor lock-in or proprietary format.
+
+## Load Balancing & Autoscaling
+
+The main-page **Load Balancing & Autoscaling** card configures automatic OCI LB/NLB setup and backend registration. Use **load balancing only** for a single deployment, or enable upward autoscaling with a response-time threshold, replica maximum and cooldown.
+
+A dedicated [`mikarinneoracle/ci-sidecar-autoscaler:0.1.0`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) container runs only in the original master deployment. Children contain the application and its normal sidecars. The controller discovers resources through OCI APIs and keeps bounded control metadata in master tags—there is no Object Storage state dependency. Optional IAM automation creates an exact-master dynamic group and a separate controller policy.
+
+Save the settings, create and review a new master, then inspect its group status in deployment details. Existing groups keep their approved settings. No automatic scale-down is performed; stopping/deleting the master stops scaling while children and the LB remain running.
+
+- [Architecture, settings, IAM and image build/publish instructions](docs/AUTOSCALING.md)
+- [NGINX load balancing and autoscaling lab](labs/autoscaling-nginx.html), also available at `/autoscaling-nginx.html`
+- [Importable NGINX/worker Compose example](labs/autoscaling-nginx/compose.yaml)
 
 ## Benefits of using sidecars
 

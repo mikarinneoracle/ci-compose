@@ -1,6 +1,6 @@
 ---
 name: ci-compose-rest
-description: Manage CI Compose deployments through its local REST API, with OCI access restricted to Container Instances, Object Storage, FSS, and logs in the selected configuration scope.
+description: Manage CI Compose deployments through its local REST API, with selected-configuration OCI access for Container Instances, sidecars, logs, and master-controlled LB/NLB autoscaling.
 ---
 
 # CI Compose REST
@@ -16,8 +16,10 @@ The CI Compose REST API is the skill's exclusive OCI access path. Never invoke t
 - Read-only logs in the selected configuration's `logGroupId`.
 - Read-only Autonomous Database, Vault, and Vault Secret names plus OCIDs in that compartment, only to configure the `AdbWallet` and `VaultReader` sidecars.
 - Read-only VCN and subnet discovery through CI Compose REST only.
+- Master-based LB/NLB automation and upward autoscaling via the selected configuration and the dedicated routes documented in `docs/AUTOSCALING.md`.
+- Generated controller IAM preview/setup only through the dedicated master policy routes, with explicit authorization to create that master-specific dynamic group and policy. Arbitrary IAM operations remain outside this skill.
 
-Do not use any OCI CLI command or a CI Compose endpoint for any other OCI service. In particular, do not access or change Compute, IAM, Resource Manager, Functions, Kubernetes, Database resources beyond the allowed name/OCID listing, or Vault and Secret resources beyond the allowed name/OCID listing. Never retrieve Secret contents. Networking may be listed only through the REST endpoints below, and networking resources must never be changed. Do not create, alter, or delete FSS infrastructure; use existing mount targets and exports only.
+Do not use any OCI CLI command or a CI Compose endpoint for any other OCI service. In particular, do not access or change Compute, IAM beyond the generated master-controller policy setup, Resource Manager, Functions, Kubernetes, Database resources beyond the allowed name/OCID listing, or Vault and Secret resources beyond the allowed name/OCID listing. Never retrieve Secret contents. Networking may be listed only through the REST endpoints below, and networking resources must never be changed. Do not create, alter, or delete FSS infrastructure; use existing mount targets and exports only.
 
 When a request is outside this boundary, do not call an OCI command or API. Reply: `Blocked: CI Compose skills are restricted to Container Instance deployments, Object Storage, existing FSS, logs, sidecar-only ADB/Vault/Secret name and OCID discovery, and read-only VCN/subnet discovery in the selected configuration scope.`
 
@@ -146,3 +148,15 @@ For `OsReader`, select a bucket in the selected compartment with the REST bucket
 For Object Storage, operate only on buckets and objects in the selected compartment through REST; discover the namespace and existing bucket first. For FSS, use only existing mount targets and exports in the selected compartment through REST. For logs, use `GET /api/oci/logging/logs/:logOcid` or `GET /api/oci/logging/test-search/:logGroupId` only when the requested group matches the selected configuration's `logGroupId`.
 
 Use `scripts/invoke-ci-compose-api.ps1` on Windows or `scripts/invoke-ci-compose-api.sh` on macOS/Linux for local REST calls. Report OCI status codes and errors concisely.
+
+## Master controller and load balancing
+
+Read `../../docs/AUTOSCALING.md` before operating this feature. `projectResources.autoscaling` is the shared template. Save it with the latest revision before creating a master; include `configId` and the exact reviewed `autoscaling` settings in the create request. Load balancing can be enabled with `scaleOutEnabled: false` for a one-master LB/NLB deployment. Preserve the normal project ports/volumes/FSS model.
+
+Before creation, show the controller image, LB/NLB new-or-existing target and listener/backend mapping, readiness path, replica bounds, signal/threshold/cooldown and any `automatePolicies` request. Obtain explicit confirmation covering those automated actions. The approved runtime controller may create children within those bounds without per-child chat confirmation. This does not authorize the agent to create arbitrary resources, change networking or broaden IAM.
+
+Use only the documented dedicated REST routes to read master status, pause/resume or request Add replica. Children never receive the controller. Runtime state is discovered from OCI resources and reserved tags, not Object Storage. Never manually copy group/controller tags or containers. A new application template requires a new group; ordinary edit/duplicate/restore is not supported for managed groups.
+
+Controller IAM preview is read-only. Before the policy POST, show the returned exact-master rule and statements and obtain explicit confirmation; send `confirm: true`. Automatic setup during master creation must be explicitly covered by the initial creation confirmation. Do not call the generic IAM routes or OCI CLI. Existing conflicting policies/groups must not be overwritten. Network creation/modification, FSS infrastructure creation and automatic whole-group deletion remain outside this skill.
+
+Master deletion requires the normal explicit delete confirmation plus acknowledgement that its children and LB remain. Only then send `preserveAutoscalingChildren=true`. Do not delete children, LB/NLB or IAM as implicit cleanup. The NGINX autoscaling lab does not itself authorize resource creation or deletion.

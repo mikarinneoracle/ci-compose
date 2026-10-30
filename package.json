@@ -6,7 +6,9 @@
   "scripts": {
     "start": "nodemon server.js",
     "dev": "nodemon server.js",
-    "prod": "node server.js"
+    "prod": "node server.js",
+    "test": "node --test tests/*.test.js",
+    "autoscaler": "node server/autoscaling/run.js"
   },
   "keywords": [
     "oci",

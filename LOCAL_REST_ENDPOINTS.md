@@ -1,6 +1,6 @@
 # Local REST API endpoints
 
-The application listens on `http://localhost:3000` by default; set the `PORT` environment variable to use another port. This document covers all 47 `/api/` routes in `server.js`. It does not cover static UI or lab resources.
+The application listens on `http://localhost:3000` by default; set the `PORT` environment variable to use another port. This document covers the local `/api/` routes in `server.js` and `server/autoscaling/routes.js`. It does not cover static UI or lab resources.
 
 ## Shared conventions
 
@@ -94,3 +94,20 @@ Container port tags use `encodeURIComponent(displayName).replace(/\./g, '%2E')` 
 ## Other local HTTP routes
 
 The following are UI or static-file routes, not REST API endpoints: `/labs.html`, `/nginx.html`, `/26ai-ords.html`, `/springboot-grafana.html`, `/nodejs-postgresql-vault.html`, `/images/*`, and files served from `public/` (for example, `/` and `/sidecars.json`). An unknown `/api/*` path returns a JSON `404` error.
+
+## Load balancing and autoscaling
+
+The shared `projectResources.autoscaling` field holds the approved configuration for a new master. It is optional, defaults off, and is validated when saving a configuration. See [AUTOSCALING.md](docs/AUTOSCALING.md) for its complete schema and behavior. `enabled: true, scaleOutEnabled: false` enables LB/NLB automation with one master and no child creation. No Object Storage state is used.
+
+| Method | Route | Input / behavior |
+| --- | --- | --- |
+| POST | `/api/autoscaling/validate` | `configId` query; body `autoscaling`. Local validation only. |
+| POST | `/api/oci/container-instances` | With `autoscaling.enabled`, requires `configId` and settings matching saved `projectResources.autoscaling`. Injects the master-only controller. Optional `automatePolicies` bootstraps exact-master IAM after creation; failures return warnings without hiding the created master. |
+| GET | `/api/oci/container-instances/:instanceId/autoscaling` | `configId`; reconstruct master/group status, members and LB identity from OCI. |
+| POST | `/api/oci/container-instances/:instanceId/autoscaling` | `configId`; body `action`: `pause`, `resume`, or `scaleOut`. Conditional master-tag update; scaleOut is bounded and unavailable in LB-only mode. |
+| GET | `/api/oci/container-instances/:instanceId/autoscaling/policies` | `configId`; preview generated exact-master matching rule and controller policies. |
+| POST | `/api/oci/container-instances/:instanceId/autoscaling/policies` | `configId`; body `confirm: true`. Create/reuse matching controller IAM objects using the selected caller profile in its tenancy home region. Unrelated/conflicting IAM objects are not overwritten. |
+
+All OCI-backed group operations validate master compartment and region against the selected configuration. Ordinary manual clone/restore payloads cannot contain managed group tags or a controller container. Deleting a master additionally requires `preserveAutoscalingChildren=true`; children, LB/NLB and IAM remain. Controller metadata updates use the SDK's ETag/If-Match support and do not replace the deployment.
+
+The new lab is served at `/autoscaling-nginx.html`; its public example assets are under `/lab-assets/autoscaling-nginx/`.

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { normalizeSettings } = require('./autoscaling/model');
 
 const CONFIG_DIRECTORY = path.join(__dirname, '..', '.ci-compose');
 const CONFIG_FILE = path.join(CONFIG_DIRECTORY, 'configs.json');
@@ -48,8 +49,9 @@ function validatePayload(payload = {}) {
       throw new Error('Every file system requires mountPath, mountTargetId, exportId, and subnetId');
     }
   }
+  const autoscaling = normalizeSettings(projectResources.autoscaling, { compartmentId: payload.config?.compartmentId, region: payload.config?.region });
   return { name, config: { ...(payload.config || {}), projectName: name }, projectResources: {
-    ports: projectResources.ports || [], volumes: projectResources.volumes || [], fileStorages: projectResources.fileStorages || []
+    ports: projectResources.ports || [], volumes: projectResources.volumes || [], fileStorages: projectResources.fileStorages || [], ...(autoscaling ? { autoscaling } : {})
   } };
 }
 

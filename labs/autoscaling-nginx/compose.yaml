@@ -1,0 +1,32 @@
+# Import into CI Compose. NGINX and worker share each Container Instance's network.
+services:
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "8080:8080"
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      cat > /etc/nginx/conf.d/default.conf <<'CONF'
+      server {
+        listen 8080;
+        location = /ready { proxy_pass http://127.0.0.1:3000/ready; }
+        location / { proxy_pass http://127.0.0.1:3000; }
+      }
+      CONF
+      exec nginx -g 'daemon off;'
+  worker:
+    image: node:22-alpine
+    command:
+      - node
+      - -e
+      - |
+        const http = require('node:http');
+        const os = require('node:os');
+        http.createServer((req, res) => {
+          if (req.url === '/work') {
+            const end = performance.now() + 80;
+            while (performance.now() < end) { Math.sqrt(Math.random()); }
+          }
+          res.writeHead(200, {'Content-Type':'text/plain','X-Replica':os.hostname()});
+          res.end(req.url === '/ready' ? 'ready\n' : os.hostname() + '\n');
+        }).listen(3000, '0.0.0.0');

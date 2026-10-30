@@ -1,0 +1,15 @@
+{
+  "name": "ci-sidecar-autoscaler",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Master-only OCI Container Instances load balancing and upward autoscaling controller",
+  "license": "UPL-1.0",
+  "dependencies": {
+    "oci-common": "2.122.1",
+    "oci-containerinstances": "2.122.1",
+    "oci-core": "2.122.1",
+    "oci-loadbalancer": "2.122.1",
+    "oci-networkloadbalancer": "2.122.1",
+    "oci-monitoring": "2.122.1"
+  }
+}

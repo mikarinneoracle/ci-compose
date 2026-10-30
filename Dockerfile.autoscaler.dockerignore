@@ -1,0 +1,9 @@
+**
+!Dockerfile.autoscaler
+!server/
+!server/autoscaling/
+!server/autoscaling/**
+!public/
+!public/js/
+!public/js/container-port-tags.js
+server/autoscaling/node_modules/
