@@ -122,3 +122,23 @@ test('Scale down rechecks retained health after drain before deleting any child'
   const plan=await operationPlan(f.context,'scaleDown'),job=f.jobs.startOperation(f.context,'scaleDown',plan);await f.jobs.run(job.id);
   assert.equal(f.jobs.get(job.id,'selected').status,'failed');assert.equal(f.events.some(e=>e.startsWith('delete:')),false);
 });
+
+test('removing configuration recovers a group whose LB was never created, without creating an LB', async t => {
+  const f = fixture(t);
+  for (const id of ['child-1', 'child-2', 'child-3']) f.instances.delete(id);
+  f.adapter.findBalancer = async () => null;
+  f.adapter.getBalancer = async () => { throw new Error('No balancer should be queried'); };
+  f.adapter.register = async () => { throw new Error('No balancer should be registered'); };
+  const plan = await operationPlan(f.context, 'delete');
+  assert.equal(plan.balancer, null);
+  const details = standaloneFromMaster(f.context.master, f.context.master.containers, 'temporary');
+  const job = f.jobs.startOperation(f.context, 'detach', plan, details);
+  await f.jobs.run(job.id);
+  const result = f.jobs.get(job.id, 'selected');
+  assert.equal(result.status, 'complete', result.error);
+  assert.equal(f.instances.get('master').lifecycleState, 'DELETED');
+  assert.equal(f.instances.get(result.replacementId).lifecycleState, 'ACTIVE');
+  assert.equal(f.instances.get(result.replacementId).freeformTags[GROUP_TAG], undefined);
+  assert.deepEqual(f.events.filter(e => e.startsWith('delete:')), ['delete:master']);
+  assert.ok(f.events[0].startsWith('create:'));
+});

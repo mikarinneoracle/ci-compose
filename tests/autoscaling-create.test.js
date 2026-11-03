@@ -148,3 +148,35 @@ test('generic Delete cannot remove a managed master or replica, including the re
   }
   assert.equal(mutations,0);
 });
+
+test('master Edit Save applies the reviewed scaling policy to the replacement controller while retaining its LB and readiness', async () => {
+  const s = server(); await s.call();
+  const original = { ...s.requests[0].createContainerInstanceDetails, id: 'old', lifecycleState: 'ACTIVE' };
+  const controller = original.containers.find(c => c.displayName === CONTROLLER_NAME);
+  const deployed = JSON.parse(controller.environmentVariables.CI_COMPOSE_AUTOSCALING);
+  original.containers = [{ displayName: CONTROLLER_NAME, containerId: 'controller' }];
+  Object.assign(s.clients.containerInstancesClient, {
+    async getContainerInstance() { return { containerInstance: structuredClone(original), etag: 'current' }; },
+    async getContainer() { return { container: controller }; }
+  });
+  s.planned.signal = { ...s.planned.signal, path: '/work', thresholdMs: 350, consecutiveWindows: 2, minRequests: 25, timeoutMs: 6000 };
+  s.planned.cooldownSeconds = 60; s.planned.minReplicas = 2; s.planned.maxReplicas = 4;
+  // The saved policy must not accidentally overwrite deployed networking/readiness.
+  s.planned.loadBalancer.create.subnetIds = ['different-subnet']; s.planned.health.path = '/other-ready';
+  const body = s.body(); delete body.autoscaling; body.redeployMasterId = 'old';
+  body.autoscalingBounds = { minReplicas: 2, maxReplicas: 4, scaleOutEnabled: true, drainSeconds: s.planned.rollingUpdate.drainSeconds };
+  body.autoscalingPolicy = { signal: structuredClone(s.planned.signal), cooldownSeconds: 60 };
+  for (const change of [p => p.signal.path = '/', p => p.cooldownSeconds = 300, p => p.signal.extra = true]) {
+    const stale = structuredClone(body); change(stale.autoscalingPolicy);
+    assert.equal((await s.call(stale)).code, 409);
+    assert.equal(s.rollingPlans.length, 0);
+  }
+  const result = await s.call(body); assert.equal(result.code, 202, result.data.error);
+  const plan = s.rollingPlans.at(-1);
+  const updated = JSON.parse(plan.details.containers.find(c => c.displayName === CONTROLLER_NAME).environmentVariables.CI_COMPOSE_AUTOSCALING);
+  assert.deepEqual(updated.signal, s.planned.signal);
+  assert.equal(updated.cooldownSeconds, 60); assert.equal(updated.minReplicas, 2); assert.equal(updated.maxReplicas, 4);
+  assert.deepEqual(updated.loadBalancer, deployed.loadBalancer); assert.deepEqual(updated.health, deployed.health);
+  assert.equal(updated.groupId, deployed.groupId);
+  assert.equal(s.requests.length, 1, 'only the initial create runs inline; replacement belongs to rolling job');
+});

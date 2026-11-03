@@ -1390,6 +1390,17 @@ app.post('/api/oci/container-instances', async (req, res) => {
           redeployContext.settings = { ...redeployContext.settings, minReplicas: saved.minReplicas, maxReplicas: saved.maxReplicas,
             scaleOutEnabled: saved.scaleOutEnabled, rollingUpdate: saved.rollingUpdate };
         }
+        if (req.body.autoscalingPolicy) {
+          const saved = autoscaling.normalizeSettings(configuration.projectResources?.autoscaling, { compartmentId, region });
+          const policy = req.body.autoscalingPolicy;
+          if (!saved || policy.cooldownSeconds !== saved.cooldownSeconds || !policy.signal ||
+              Object.keys(policy.signal).length !== Object.keys(saved.signal).length ||
+              Object.keys(saved.signal).some(key => policy.signal[key] !== saved.signal[key])) {
+            return res.status(409).json({ success: false, error: 'Save and review the scaling signal, probe and cooldown settings in the LB and Auto-Scaling configuration first' });
+          }
+          // Adopt only the reviewed scaling policy. Keep the existing LB, networking and readiness configuration.
+          redeployContext.settings = { ...redeployContext.settings, signal: saved.signal, cooldownSeconds: saved.cooldownSeconds };
+        }
       }
       req.body.autoscaling = req.body.removeAutoscaling === true ? undefined : redeployContext.settings;
     } else if (req.body.autoscaling?.enabled) {

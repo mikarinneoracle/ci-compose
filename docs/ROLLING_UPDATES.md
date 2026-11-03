@@ -14,7 +14,7 @@ When enabling LB/auto-scaling on an existing standalone deployment for the first
 
 1. Save the Auto-scaling configuration. This changes the local template only.
 2. Open the **master**, choose **Edit**, change the application, then **Save**.
-3. Review the confirmation. Save applies the saved minimum, maximum, scale-out setting and drain time. Other existing LB/network/readiness settings are retained.
+3. Review the confirmation. Save applies the saved minimum, maximum, scale-out setting, scaling signal/probe, cooldown and drain time. Other existing LB/network/readiness settings are retained.
 4. Follow the compact clickable progress label beside the State badge in the **Load balancer** row while the main deployment list refreshes. Clicking the progress label opens the **Load Balancer Details** modal with an operation section containing progress, events, errors and Resume. Closing that modal or reloading the page does not stop the server job. There is no separate rolling-update popup.
 
 | Configuration/change | Result |
@@ -79,6 +79,7 @@ References: [OCI LB drain](https://docs.oracle.com/en-us/iaas/Content/Balance/Ta
 
 - `POST /api/oci/container-instances?configId=...` with `redeployMasterId` validates the payload and queues a version-2 rolling job, returning 202 and a safe summary.
 - Optional `autoscalingBounds` must match saved `minReplicas`, `maxReplicas`, `scaleOutEnabled`, `drainSeconds`.
+- Optional `autoscalingPolicy: { signal, cooldownSeconds }` must match the saved scaling policy; it applies through the replacement controller without changing the existing LB/network/readiness settings.
 - `GET /api/autoscaling/rolling-updates?configId=...`: recent safe summaries.
 - `GET /api/autoscaling/rolling-updates/:jobId?configId=...`: progress/error.
 - `POST /api/autoscaling/rolling-updates/:jobId/resume?configId=...`: resume a failed version-2 plan.
@@ -138,3 +139,21 @@ Prerequisite: define and implement immutable image references (digest pinning) f
 Keep full-group Edit → Save as the application/configuration update path. When the user checks **Enable automatic scale-out**, the form asks for English confirmation: newly created replicas pull the configured images, and republishing mutable tags can create version differences between the master, existing replicas and new replicas. Users must keep tags unchanged while automatic scaling is enabled or use immutable digests, and remain responsible for image-version consistency. Cancel returns the checkbox to OFF. Loading an already saved enabled form and switching scale-out OFF do not trigger this confirmation. This acknowledgement does not deploy anything; saving and applying still follow the existing workflow.
 
 Completed operation progress stays visible while its LB modal remains open. After closing, normal LB reopening shows only live LB/backend details; completed job history is retained on the server but is not automatically attached to the modal. Running/failed jobs remain discoverable after closing/reopening, with Resume available for failures.
+
+## Recovery before the first resource change, 2026-11-03
+
+A failed rolling update exposes **Cancel update** only when the version-2 checkpoint proves that read-only preflight has not completed and no bootstrap, replacement or completed step exists. Cancellation is selected-configuration scoped, persists as a terminal `cancelled` checkpoint, and releases the group for a new reviewed operation. It never changes OCI resources. Running operations, group deletion/detachment, and failures after preflight cannot be cancelled; use Resume for those operations.
+
+If initial LB creation failed (for example a public LB using a private subnet), a rolling update can fail its active-LB preflight without changing any resources. Cancel that attempt, remove the saved LB/auto-scaling configuration, and use master **Edit → Save**. The existing detach workflow creates an ACTIVE standalone replacement first, then removes the controller/master and replicas; when no LB exists it skips backend registration and LB deletion. Configuration removal is shown as pending application on the configuration card. This recovery does not require creating an LB first. No deployment is changed just by cancelling or editing the configuration card.
+
+Wait for the standalone replacement/removal operation to complete before adding the corrected LB configuration again. Correcting the saved subnet and immediately saving the existing master is insufficient: its deployed controller still has the old subnet, and normal rolling updates retain the group's LB settings. Re-enable through the standalone deployment's **Edit → Next → Save** summary. Follow the complete [initial LB creation recovery procedure](AUTOSCALING.md#recovering-when-the-initial-lbnlb-was-never-created), including the interruption and ephemeral-data notes.
+
+## Applying scaling probe settings, 2026-11-03
+
+Master Edit → Save also applies the reviewed saved scaling `signal` (source, probe path, latency threshold, window size/count, minimum requests and probe timeout) and `cooldownSeconds` to the replacement controller. The UI sends `autoscalingPolicy: { signal, cooldownSeconds }`; the server rejects a request that differs from the selected saved configuration before queuing any work. Existing LB identity/networking/listener and backend readiness settings remain unchanged. An omitted policy retains the deployed policy for older API clients. No running controller environment or master tags are updated in place.
+
+For the PHP lab, save automatic scale-out ON, probe `/work`, threshold 350 ms, two 60-second windows and cooldown 60 seconds; apply through master Edit → Save and wait for rolling completion/healthy backends before starting `load.js` with concurrency 8. Readiness stays `/ready`. Changing the configuration card alone does not apply these values.
+
+## 2.0 beta publication, 2026-11-03
+
+Application package/lockfile and About notice use `2.0.0-beta.1`; the controller remains `0.1.1` and the PHP lab image `0.1.0`. The README describes current group lifecycle, shared IAM, immutable master metadata, scaling-policy propagation and failed-initial-LB recovery. The pre-beta remote main (`fbd78b97b895e47217b2f4635e68ae7484232a41`, package version `1.0.0`) is preserved as branch `1.0.0` before main is advanced. Local release regression suite: 161 passed. User acceptance demonstrated automatic scale-out from two to three healthy PHP backends; this beta label does not imply broader production or NLB acceptance.

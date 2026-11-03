@@ -8,6 +8,10 @@ const { operationToken } = require('./runtime-state');
 const { executeOperation } = require('./group-operations');
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 const live = instance => !['DELETED', 'DELETING'].includes(instance.lifecycleState);
+const finished = job => ['complete', 'cancelled'].includes(job.status);
+// Rolling preflight only reads OCI. Its persisted completion precedes every cloud write.
+const canCancel = job => job.version === 2 && !job.kind && job.status === 'failed' &&
+  !job.preflightDone && !job.originalDeleted && !job.replacementId && !job.bootstrap && !job.completed;
 
 // Payloads can contain application environment variables. They stay in private local files,
 // never in OCI tags, status responses or logs. Checkpoints precede destructive actions.
@@ -33,7 +37,7 @@ class RollingJobs {
   }
   public(job) {
     return { id: job.id, kind: job.kind || 'rolling', status: job.status, phase: job.phase, message: job.message, error: job.error || null,
-      sourceMasterId: job.sourceMasterId, replacementId: job.replacementId || null,
+      sourceMasterId: job.sourceMasterId, replacementId: job.replacementId || null, canCancel: canCancel(job),
       groupId: job.plan.settings.groupId, deploymentName: job.deploymentName || job.plan.master?.displayName || job.sourceMasterId,
       settings: { loadBalancer: job.plan.settings.loadBalancer, health: job.plan.settings.health },
       completed: job.completed || 0, total: job.total || 1, current: job.current || null,
@@ -45,13 +49,13 @@ class RollingJobs {
     if (!job || job.configId !== configId) { const error = new Error('Rolling update not found in the selected configuration'); error.statusCode = 404; throw error; }
     return this.public(job);
   }
-  list(configId) { return [...this.jobs.values()].filter(job => job.configId === configId).sort((a, b) => Number(a.status === 'complete') - Number(b.status === 'complete') || b.createdAt - a.createdAt).slice(0, 20).map(job => this.public(job)); }
+  list(configId) { return [...this.jobs.values()].filter(job => job.configId === configId).sort((a, b) => Number(finished(a)) - Number(finished(b)) || b.createdAt - a.createdAt).slice(0, 20).map(job => this.public(job)); }
   forGroup(groupId) {
-    const job = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && job.status !== 'complete');
+    const job = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && !finished(job));
     return job ? this.public(job) : null;
   }
   assertIdle(configId, groupId) {
-    const found = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && job.status !== 'complete');
+    const found = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && !finished(job));
     if (found) { const error = new Error('A rolling update owns this group. Open its progress dialog and resume it if needed.'); error.statusCode = 409; error.jobId = found.id; throw error; }
   }
   start(plan, { configId, requestConfig }) {
@@ -96,6 +100,13 @@ class RollingJobs {
     // for an ambiguous response or before checking for an already created instance.
     if (/\b404\b.*not whitelisted to use seLinuxOptions parameter/i.test(job.error || '')) job.repairSecurityDefaults = true;
     job.status = 'running'; delete job.error; this.persist(job); this.schedule(() => this.run(id)); return this.public(job);
+  }
+  cancel(id, configId) {
+    const job = this.jobs.get(id); this.get(id, configId);
+    if (!canCancel(job) || this.running.has(id)) conflict('Only a failed update stopped before any resource changes can be cancelled. Resume this operation instead.');
+    job.status = 'cancelled'; job.phase = 'cancelled'; delete job.error;
+    job.message = 'Update cancelled before any resource changes. Review the configuration, then use master Edit → Save.';
+    job.plan.details = null; this.persist(job); return this.public(job);
   }
   progress(job, phase, message, current) {
     job.phase = phase; job.message = message; job.current = current || null;

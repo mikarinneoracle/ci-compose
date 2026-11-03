@@ -100,3 +100,32 @@ test('group removal is identified throughout preparation and uses a specific lab
   f.context.job.status='failed';assert.match(badge(),/Removal stopped/);
   f.context.job.status='complete';assert.equal(badge(),'');
 });
+
+test('failed preflight offers scoped cancellation and removes stopped progress without cancelling resources', async () => {
+  const f = fixture(); f.setStatus('failed'); await f.open(); await settle();
+  const progress = f.elements.get('loadBalancerOperationProgress');
+  assert.equal(progress.querySelector('[data-cancel-update]').hidden, true);
+  f.context.pendingJob = { ...f.job(), canCancel: true, completed: 0 };
+  vm.runInContext("renderRollingProgress(pendingJob, 'selected')", f.context);
+  const cancel = progress.querySelector('[data-cancel-update]'); assert.equal(cancel.hidden, false);
+  const fetch = f.context.fetch;
+  const notices = [];
+  f.context.confirm = () => false;
+  await cancel.onclick({ target: cancel });
+  assert.equal(f.requests.some(r => r.url.includes('/cancel')), false);
+  f.context.confirm = () => true;
+  f.context.showNotification = message => notices.push(message);
+  f.context.fetch = async (url, options) => {
+    if (url.includes('/cancel')) {
+      f.requests.push({ url, method: options.method });
+      return { ok: true, json: async () => ({ job: { ...f.job(), status: 'cancelled', canCancel: false, message: 'Update cancelled before any resource changes.' } }) };
+    }
+    return fetch(url, options);
+  };
+  await cancel.onclick({ target: cancel }); await settle();
+  assert.equal(f.requests.find(r => r.url.includes('/cancel')).url, '/api/autoscaling/rolling-updates/job/cancel?configId=selected');
+  assert.equal(progress.hidden, true);
+  assert.equal(vm.runInContext("jobForBalancer('master', 'group')", f.context), undefined);
+  assert.equal(vm.runInContext("renderBalancerOperationBadge({status:'cancelled'})", f.context), '');
+  assert.equal(notices.length, 1);
+});

@@ -63,7 +63,7 @@ test('deleting card configuration preserves other resources, supports Cancel and
     assert.equal(saves, mode === 'cancel' ? 0 : 1);
     if (mode === 'success') {
       assert.equal(resource.autoscaling, undefined);
-      assert.match(panels.autoscalingCardContent.innerHTML, /Not configured/);
+      assert.match(panels.autoscalingCardContent.innerHTML, /Configuration removed\. Apply with master Edit → Save/);
       assert.equal(panels.createAutoscalingSummary.hidden, true);
     } else assert.equal(resource, previous);
     if (mode === 'failure') assert.match(notices[0], /revision conflict/);
@@ -119,15 +119,16 @@ test('empty local configuration recovers card settings from immutable master tag
 test('LB details show Scale down only above the deployed minimum and omit Actions/Dismantle controls', async()=>{
   for(const [count,minimum] of [[2,2],[3,2]]){
     const panel={dataset:{instance:'master'},isConnected:true,innerHTML:'',querySelector(){return {addEventListener(){}};}};
+    const footer={innerHTML:'',querySelector:panel.querySelector};
     const data={members:Array.from({length:count},()=>({lifecycleState:'ACTIVE'})),minReplicas:minimum,stateMode:'runtime',lastLatencyMs:null};
-    const context=vm.createContext({ getStateBadgeHtml,escapeHtml:String,configurationState:{id:'selected'},document:{getElementById:()=>panel},buildOCIUrl:path=>path,
+    const context=vm.createContext({ getStateBadgeHtml,escapeHtml:String,configurationState:{id:'selected'},document:{getElementById:id=>id==='loadBalancerFooterActions'?footer:panel},buildOCIUrl:path=>path,
       fetch:async()=>({ok:true,json:async()=>data})});
     vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'),'utf8'),context);
     context.data=data;context.detailsContext={name:'PHP',instanceId:'master',settings:null};
     vm.runInContext('renderLoadBalancerDetails(data,detailsContext)',context);
-    assert.equal(panel.innerHTML.includes('data-scale-down'),count>minimum);
+    assert.equal(footer.innerHTML.includes('data-scale-down'),count>minimum);
     assert.equal(/Actions|Dismantle|Add replica/.test(panel.innerHTML),false);
-    if(count>minimum)assert.match(panel.innerHTML,/minimum \(2\)/);
+    if(count>minimum)assert.match(footer.innerHTML,/minimum \(2\)/);
   }
 });
 

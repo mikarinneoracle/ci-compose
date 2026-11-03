@@ -4496,8 +4496,11 @@ async function saveCIChanges(instanceId) {
             payload.rollingUpdate = true;
             if (configurationResources[config.projectName]?.removeAutoscaling) payload.removeAutoscaling = true;
             const saved = configurationResources[config.projectName]?.autoscaling;
-            if (saved?.enabled) payload.autoscalingBounds = { minReplicas: saved.minReplicas || 1, maxReplicas: saved.maxReplicas,
-                scaleOutEnabled: saved.scaleOutEnabled, drainSeconds: saved.rollingUpdate?.drainSeconds || 30 };
+            if (saved?.enabled) {
+                payload.autoscalingBounds = { minReplicas: saved.minReplicas || 1, maxReplicas: saved.maxReplicas,
+                    scaleOutEnabled: saved.scaleOutEnabled, drainSeconds: saved.rollingUpdate?.drainSeconds || 30 };
+                payload.autoscalingPolicy = { signal: { ...saved.signal }, cooldownSeconds: saved.cooldownSeconds };
+            }
         }
         const editAutoscaling = editingMaster ? null : await reviewEditedAutoscaling(payload);
         if (editAutoscaling) payload.autoscaling = editAutoscaling;
@@ -4554,16 +4557,17 @@ async function saveCIChanges(instanceId) {
         // Confirm with user that delete/create will happen (only after validation passes)
         const autoscalingConfirmation = editAutoscaling ? ` The replacement will include the auto-scaling controller, which will create a ${editAutoscaling.loadBalancer.type.toUpperCase()}. ${editAutoscaling.scaleOutEnabled ? 'Automatic scale-out will be enabled.' : 'Only load balancing will be enabled.'} Controller permissions come from the shared dynamic group policies in Policies Setup.` : '';
         const boundsConfirmation = payload.autoscalingBounds ? ` Minimum ${payload.autoscalingBounds.minReplicas}, maximum ${payload.autoscalingBounds.maxReplicas} instances (including master); automatic scale-out ${payload.autoscalingBounds.scaleOutEnabled ? 'ON' : 'OFF'}; drain time ${payload.autoscalingBounds.drainSeconds}s.` : ' Current group bounds are retained.';
+        const policyConfirmation = payload.autoscalingPolicy ? ` Scaling signal: ${payload.autoscalingPolicy.signal.source}${payload.autoscalingPolicy.signal.source === 'httpProbe' ? ` on ${payload.autoscalingPolicy.signal.path}` : ''}; threshold ${payload.autoscalingPolicy.signal.thresholdMs}ms for ${payload.autoscalingPolicy.signal.consecutiveWindows} consecutive ${payload.autoscalingPolicy.signal.windowSeconds}s windows; cooldown ${payload.autoscalingPolicy.cooldownSeconds}s.` : '';
         const confirmation = payload.removeAutoscaling
             ? 'This will create a standalone replacement application without the controller. After checking its readiness, CI Compose will delete the old master, all replicas and the LB/NLB. External persistent storage remains; ephemeral data will be lost. Continue?'
             : editingMaster
-            ? 'This will update the master and replicas one at a time, preserving the LB. Each backend is drained before deletion and each replacement must become healthy before continuing. Saved minimum, maximum, automatic scale-out and drain-time settings will be applied. With automatic scale-out OFF, surplus replicas above the minimum will be deleted; otherwise replicas above the maximum will be deleted. A healthy peer is required for uninterrupted service; a single-instance group has an interruption. Connections exceeding the drain time may be interrupted. Ephemeral data will be lost. The update continues on the server if this dialog is closed. Continue?'
+            ? 'This will update the master and replicas one at a time, preserving the LB. Each backend is drained before deletion and each replacement must become healthy before continuing. Saved minimum, maximum, automatic scale-out, scaling signal/probe, cooldown and drain-time settings will be applied. With automatic scale-out OFF, surplus replicas above the minimum will be deleted; otherwise replicas above the maximum will be deleted. A healthy peer is required for uninterrupted service; a single-instance group has an interruption. Connections exceeding the drain time may be interrupted. Ephemeral data will be lost. The update continues on the server if this dialog is closed. Continue?'
             : `Warning: This will create a replacement container instance with the same name, then delete the current instance. IP addresses may change and ephemeral data will be lost.${autoscalingConfirmation} Continue?`;
         const reviewConfigId = editConfigId;
         if (currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) return;
         const approved = editAutoscaling
             ? await confirmAutoscalingEnablement(payload, editAutoscaling)
-            : confirm(editingMaster ? confirmation.replace(' Continue?', `${boundsConfirmation} Continue?`) : confirmation);
+            : confirm(editingMaster ? confirmation.replace(' Continue?', `${boundsConfirmation}${policyConfirmation} Continue?`) : confirmation);
         if (!approved || currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) {
             return;
         }

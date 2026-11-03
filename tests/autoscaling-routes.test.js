@@ -29,6 +29,7 @@ function fixture(overrides = {}, rollingJobs, runtimeCache) {
       async getContainerInstance() { return { containerInstance: master }; },
       async getContainer() { return { container: controller }; }
     } }; },
+    async listConfiguredSubnets() { return [{ id: 'subnet', prohibitPublicIpOnVnic: false }]; },
     rollingJobs, runtimeCache, createAdapter() { return adapter; }
   });
   return { routes, master, adapter, configuration, settings: deployed, writes: () => writes };
@@ -166,4 +167,15 @@ test('runtime Add replica and Scale down use local retry state and live IPs with
   assert.equal(result.status, 200, result.data.error);
   assert.deepEqual(calls.slice(-2), [['deregister', '10.0.0.3'], ['delete', 'child']]);
   assert.equal(f.writes(), 0); assert.equal(JSON.stringify(f.master.freeformTags), tags);
+});
+
+test('preflight cancellation endpoint enforces selected configuration before releasing a local job', async () => {
+  const cancelled = [];
+  const f = fixture({}, { cancel(id, configId) { cancelled.push([id, configId]); return { id, status: 'cancelled' }; } });
+  const path = '/api/autoscaling/rolling-updates/:jobId/cancel';
+  assert.equal((await call(f, 'POST', path, {}, {})).status, 400);
+  assert.equal(cancelled.length, 0);
+  const result = await call(f, 'POST', path);
+  assert.equal(result.status, 200); assert.equal(result.data.job.status, 'cancelled');
+  assert.deepEqual(cancelled, [['job', 'selected']]); assert.equal(f.writes(), 0);
 });

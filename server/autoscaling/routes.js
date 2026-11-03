@@ -24,6 +24,10 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
       try { const { configuration } = getScope(req); res.status(202).json({ success: true, job: rollingJobs.retry(req.params.jobId, configuration.id) }); }
       catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
     });
+    app.post('/api/autoscaling/rolling-updates/:jobId/cancel', (req, res) => {
+      try { const { configuration } = getScope(req); res.json({ success: true, job: rollingJobs.cancel(req.params.jobId, configuration.id) }); }
+      catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
+    });
   }
   app.get('/api/autoscaling/subnets', async (req, res) => {
     try {
@@ -32,11 +36,22 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
       res.json({ success: true, data });
     } catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
   });
-  app.post('/api/autoscaling/validate', (req, res) => {
+  app.post('/api/autoscaling/validate', async (req, res) => {
     try {
       const { configuration, compartmentId } = getScope(req);
       if (req.body.autoscaling?.enabled && req.body.autoscaling.loadBalancer?.id) throw new Error('The deployment manages its own load balancer; an external LB/NLB OCID is not supported');
       const settings = normalizeSettings(req.body.autoscaling, { compartmentId, region: configuration.config.region, projectName: configuration.config.projectName || configuration.name });
+      if (settings?.loadBalancer.create) {
+        const subnets = await listConfiguredSubnets({ ...configuration.config, compartmentId });
+        for (const id of settings.loadBalancer.create.subnetIds) {
+          const subnet = subnets.find(item => item.id === id);
+          if (!subnet) throw new Error('The selected load balancer subnet is unavailable in this configuration. Refresh the subnet list.');
+          if (!settings.loadBalancer.create.isPrivate) {
+            if (subnet.prohibitPublicIpOnVnic === true) throw new Error(`A public ${settings.loadBalancer.type.toUpperCase()} requires a public subnet. "${subnet.displayName || id}" is private. Select a public subnet or change load balancer visibility to Private.`);
+            if (subnet.prohibitPublicIpOnVnic !== false) throw new Error('Could not verify whether the selected load balancer subnet is public. Refresh the subnet list and try again.');
+          }
+        }
+      }
       res.json({ success: true, settings });
     } catch (error) { res.status(error.statusCode || 400).json({ success: false, error: error.message }); }
   });

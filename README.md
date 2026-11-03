@@ -2,11 +2,11 @@
   <img src="Boost-your-OCI-container-workflow-100.png" alt="CI Compose workflow banner with Codex Skills" width="100%">
 </div>
 
-# CI Compose
+# CI Compose 2.0 BETA
 
 CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastructure (OCI) Container Instances. It provides an intuitive interface for creating, configuring, and managing container instances with support for multiple containers, sidecars, volumes, OCI File Storage Service (FSS) file systems, and networking configurations.
 
-> **Notice:** This software (version 2.0.0) is currently intended for experimental use and evaluation purposes. It is not recommended for production environments at this time.
+> **BETA — 2.0.0-beta.1:** Version 2.0 introduces load balancing, deployment groups, automatic scale-out and rolling updates. These features are intended for evaluation and testing, not production use. The previous published 1.0 code is preserved on the [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0).
 
 ## Features
 
@@ -28,17 +28,43 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 
 > **No Lock-in:** Everything created with CI Compose is a standard OCI Container Instance. You can stop using CI Compose at any time and continue managing your container instances directly through the OCI Console, CLI, or any other OCI-compatible tool. There is no vendor lock-in or proprietary format.
 
-## Load Balancing & Autoscaling
+## LB and Auto-Scaling
 
-The main-page **Load Balancing & Autoscaling** card configures automatic OCI LB/NLB setup and backend registration. Use **load balancing only** for a single deployment, or enable upward autoscaling with a response-time threshold, replica maximum and cooldown.
+The **LB and Auto-Scaling** configuration card defines an OCI Load Balancer (LB) or Network Load Balancer (NLB), backend port, readiness check and minimum/maximum instance counts. Counts include the master. Automatic scale-out is optional: with it OFF, the controller maintains the configured minimum without adding instances in response to load.
 
-A dedicated [`mikarinneoracle/ci-sidecar-autoscaler:0.1.0`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) container runs only in the original master deployment. Children contain the application and its normal sidecars. The controller discovers resources through OCI APIs and keeps bounded control metadata in master tags—there is no Object Storage state dependency. Optional IAM automation creates an exact-master dynamic group and a separate controller policy.
+The [`mikarinneoracle/ci-sidecar-autoscaler:0.1.1`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) controller is added automatically to the master. One image tag supports x86/amd64 and ARM/arm64. Replicas receive every application container and sidecar, including LogWriter, with the same environment and volume mounts; only the controller is excluded. Each deployment group creates its own LB/NLB and identifies its resources using a shared group tag. Adopting an arbitrary existing balancer is not supported.
 
-Save the settings, create and review a new master, then inspect its group status in deployment details. Existing groups keep their approved settings. There is no automatic scale-down. Scale down to minimum is an explicit group action; Delete on the master removes the complete group after confirmation.
+### Configure and apply
+
+1. Define the application containers, ports, volumes and optional FSS mounts. Configure resource-principal permissions through **Policies Setup**, including the controller's Container Instance and LB/NLB permissions. Deployment does not create a separate dynamic group or policy for each master.
+2. Select **LB and Auto-Scaling → + Add**. Choose a balancer type, listener, backend port, readiness settings and subnet. A public balancer requires a public subnet; application instances may use a private subnet. Public/private subnet compatibility is checked when saving.
+3. Set minimum/maximum instances and, if required, enable automatic scale-out. For the PHP lab, use an own HTTP probe on `/work`, a 350 ms threshold, two consecutive one-minute windows and a 60-second cooldown. Keep readiness on `/ready`.
+4. Save the configuration. **Saving the card changes the template only.** Create a new deployment, or apply it to an existing standalone deployment using **Edit → Next → review summary → Save**. The summary shows the automatically added controller.
+5. For an existing managed master, **Edit → Save** starts a rolling update. Saved instance bounds, automatic scale-out, scaling signal/probe, cooldown and drain time are applied to the replacement controller. Existing LB/network/listener and backend readiness settings are retained.
+6. Click a row in the separate **Load balancer** panel to inspect live LB state, IP link, backend health and rolling-update progress. The configuration card shows saved settings; the LB panel shows deployed state.
+
+### How scaling works
+
+For the own HTTP probe signal, the controller probes each healthy backend directly about every ten seconds. It averages response times across the configured time window. The threshold must be exceeded for the configured number of consecutive windows before one replica is added. The controller waits for readiness and LB health, then observes the cooldown before evaluating another scale-out. The alternative **LB metrics** signal is available for an HTTP OCI LB. Unhealthy members stop load-driven scaling so a fault does not cause unlimited replica creation.
+
+The maximum is a ceiling, not a target. If adding one replica brings measured latency below the threshold, the group stays at that size. There is **no automatic scale-down**. In **Load Balancer Details**, **Scale down to minimum** drains and removes excess replicas while retaining the master and LB/NLB. It appears only when the group exceeds its deployed minimum.
+
+### Rolling updates, removal and recovery
+
+- **Master Edit → Save** drains, deletes and recreates the master once, then handles replicas one at a time. Each required replacement must pass backend health checks before the update continues. At least one healthy peer is required to keep serving while a member is replaced; a one-instance group has an interruption. IP addresses may change and ephemeral data is lost.
+- **Delete on the master** previews and confirms deletion of the whole group: master/controller, replicas and LB/NLB. External persistent storage and IAM resources are retained. Replica lifecycle actions are managed through the master.
+- **Return to standalone:** remove the saved LB and Auto-Scaling configuration, then apply **master Edit → Save**. An ACTIVE standalone replacement is created before the old group is removed; when an LB exists it is also used to verify replacement readiness.
+- **Failed initial LB creation:** if a rolling update stops before any resource changes, use **Cancel update**, remove the saved LB configuration, and apply **Edit → Save** to return to standalone. Wait for completion before re-adding corrected settings and enabling the controller again. Merely correcting the saved subnet does not update the old controller. Follow the [step-by-step recovery procedure](docs/AUTOSCALING.md#recovering-when-the-initial-lbnlb-was-never-created).
+- **Interrupted updates:** local checkpoints survive browser reloads and CI Compose server restarts. Resume a failed operation after fixing its cause. Cancellation is available only for failed read-only preflight; it does not undo an operation that already changed resources.
+
+Static OCI tags identify the group, role, deployment revision and compact configuration. Runtime health and operation progress are not continuously written to master tags. Controller runtime state lives in memory and is reconstructed from resources; the UI cache and resumable job checkpoints are stored locally under `.ci-compose/`. Keep this directory when restarting or upgrading CI Compose, and do not run overlapping operations against the same group. The master-only controller is not a highly available control plane: losing it stops further automatic scaling, while existing resources remain.
+
+> **Network configuration is the user's responsibility.** CI Compose does not change security lists, NSG rules, routes or port access. Configure client-to-LB and LB-to-backend connectivity separately. Use immutable image digests or keep image tags unchanged while automatic scale-out is enabled: a newly created replica can otherwise pull a different image from retained instances. Enabling automatic scale-out asks for acknowledgement of this risk.
 
 - [Architecture, settings, IAM and image build/publish instructions](docs/AUTOSCALING.md)
-- [PHP auto-scaling lab](labs/autoscaling-php.html), also available at `/autoscaling-php.html`
-- [Importable Apache/PHP Compose example](labs/autoscaling-php/compose.yaml)
+- [Rolling updates and deployment-group lifecycle](docs/ROLLING_UPDATES.md)
+- [Apache/PHP auto-scaling lab](labs/autoscaling-php.html), also served at `/autoscaling-php.html`
+- [Importable Apache/PHP Compose example](labs/autoscaling-php/compose.yaml) — public multi-architecture test image `mikarinneoracle/ci-compose-autoscaling-php:0.1.0`
 
 ## Benefits of using sidecars
 
@@ -53,21 +79,26 @@ Application containers run without OCI credentials; sidecars handle OCI API acce
 - **Observability without code changes**
 Add or modify logging, metrics, and debugging tools independently of the app.
 - **CI/CD-friendly lifecycle management**
-CI Compose detects container-level changes and avoids unnecessary stack recreations.
+Sidecars can reload supported configuration files independently. Container image or environment changes use deployment replacement; managed groups use the rolling update workflow.
 - **Polyglot tooling support**
 Use any runtime or tooling in sidecars without impacting the application image.
 - **Kubernetes-style patterns, simplified**
 Gain multi-container and sidecar benefits without managing Kubernetes clusters.
 
-## What's New in 2.0.0
+## What's New in 2.0.0-beta.1
 
-- **Deployment groups**: OCI LB/NLB integration, minimum and maximum instance counts, and optional automatic scale-out with a master-only controller.
-- **Rolling Edit → Save**: Master and replicas are drained and replaced one at a time, with healthy peers serving. Master metadata is immutable; updates use local resumable checkpoints.
-- **Direct group controls**: Delete confirms removal of the master, all replicas and the LB/NLB. Scale down to minimum removes excess replicas while retaining the master and LB. Replica rows are managed through the master.
-- **Return to a standalone application**: Remove the saved Auto-scaling configuration, then use master Edit → Save. The standalone replacement is checked before deleting the group and LB/NLB.
-- **Reload recovery**: Local runtime snapshots and job checkpoints survive browser reloads. Immutable tags recover deployment settings when local templates are empty.
+- **LB/NLB deployment groups:** master-only controller, backend registration, minimum/maximum instance counts and optional response-time-based scale-out.
+- **Rolling application updates:** master and replicas are replaced in sequence, with drain time, health checks, progress in the LB modal and resumable local checkpoints.
+- **Complete replica templates:** every application container and sidecar is copied to replicas; the controller remains exclusive to the master.
+- **Separate configuration and live status:** the right-side card edits the template; the LB table and modal show deployed state, backend health, IP links and operation progress.
+- **Group lifecycle controls:** confirmed whole-group Delete, explicit Scale down to minimum and a return-to-standalone flow through configuration removal and Edit → Save.
+- **Safer recovery:** public-subnet validation, failed-preflight cancellation, stale-status indication and documented recovery when initial LB creation fails.
+- **Scaling policy propagation:** master Edit → Save applies reviewed probe/signal, threshold/window and cooldown settings as well as instance bounds and drain time.
+- **Apache/PHP lab:** multi-architecture public images, queue-based load testing, per-backend IP identity and application/controller logs through LogWriter.
 
-See [Rolling updates and group lifecycle](docs/ROLLING_UPDATES.md) for workflow, upgrade requirements and availability limits. Version 2.0.0 remains experimental; local tests do not establish production readiness.
+**Beta validation:** local regression tests cover configuration validation, controller behavior, rolling updates, recovery and group operations. A hands-on OCI LB/PHP acceptance run has demonstrated initial LB/backend creation, rolling updates, replica sidecar retention, automatic scale-out from two to three instances with all three backends healthy, and group deletion. This does not establish production readiness or equivalent cloud acceptance for every NLB, architecture and failure scenario. Maximum-four scale-out has not yet been demonstrated in that run.
+
+The app version is **2.0.0-beta.1**; the separately published controller remains **0.1.1**, and the PHP lab image remains **0.1.0**. The [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0) preserves the remote main revision from before this beta publication. See [rolling update documentation](docs/ROLLING_UPDATES.md) before operating managed groups.
 
 ## Earlier changes in 1.0.0
 
@@ -234,7 +265,7 @@ Use **Policies Setup** in the navigation to configure OCI dynamic groups and pol
 **Dynamic Group & Policies Setup for Sidecars:** CI Compose can use an OCI Dynamic Group and policies to enable resource principal authentication for container instances. After selecting a compartment in the Policies Setup modal, the application will generate:
 
 - **Dynamic Group Rule:** A rule that matches all container instances in the selected compartment. The dynamic group is named "ci-compose" and uses your active domain from the root compartment.
-- **Policies:** Required policies for the dynamic group to manage resources in the selected compartment. These include permissions for Object Storage, Logging, Vault/Secrets, Networking, Compute, Resource Manager, Container Instances, and Autonomous Database. Logging uses `use log-content` to allow sidecars to read log content and write entries to existing logs; it does not grant permission to create logs or log groups.
+- **Policies:** Required policies for the dynamic group to manage resources in the selected compartment. These include permissions for Object Storage, Logging, Vault/Secrets, Networking, Compute, Resource Manager, Container Instances, Autonomous Database, and the LB/NLB and metrics access needed by the controller. Logging uses `use log-content` to allow sidecars to read log content and write entries to existing logs; it does not grant permission to create logs or log groups.
 
 Click the "Create/Update Dynamic Group" and "Create/Update Policies" buttons to apply these configurations. The dynamic group is created in the root compartment, while policies are created in the selected compartment. These policies are required when sidecars run as resource principal to access OCI services.
 
@@ -244,7 +275,8 @@ Click the "Create/Update Dynamic Group" and "Create/Update Policies" buttons to 
 
 ## Requirements
 
-- Node.js
+- Node.js (Node.js 22+ for the bundled load generator)
+- OCI CLI available on the CI Compose server for the LB subnet selector
 - Access to an OCI tenancy with the appropriate permissions to use Container Instances, Networking, Logging, Vault, Object Storage, and File Storage services, where applicable
 - OCI SDK credentials configured (via `~/.oci/config` or environment variables)
 

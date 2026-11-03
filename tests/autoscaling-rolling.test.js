@@ -220,3 +220,35 @@ test('Resume after final LB revision failure finalizes the existing healthy grou
   assert.equal(f.jobs.get(f.job.id, 'selected').status, 'complete');
   assert.deepEqual(f.events.filter(event => /^(create|delete|stop):/.test(event)), mutations);
 });
+
+test('failed read-only preflight can be cancelled and releases the group across server restart', async t => {
+  const f = fixture(t, { children: 0 });
+  f.adapter.findBalancer = async () => null;
+  const before = JSON.stringify([...f.instances]);
+  await f.jobs.run(f.job.id);
+  assert.equal(f.jobs.get(f.job.id, 'selected').canCancel, true);
+  assert.equal(f.events.length, 0);
+  assert.throws(() => f.jobs.cancel(f.job.id, 'other-config'), /not found/);
+  assert.equal(f.jobs.forGroup(f.settings.groupId).status, 'failed');
+  const result = f.jobs.cancel(f.job.id, 'selected');
+  assert.equal(result.status, 'cancelled'); assert.equal(result.canCancel, false);
+  assert.equal(JSON.stringify([...f.instances]), before);
+  assert.equal(f.jobs.forGroup(f.settings.groupId), null);
+  const restored = new RollingJobs(f.options);
+  assert.doesNotThrow(() => restored.assertIdle('selected', f.settings.groupId));
+  assert.throws(() => restored.retry(f.job.id, 'selected'), /Only a failed/);
+  assert.equal(f.events.length, 0);
+});
+
+test('cancellation is rejected for running, completed and partially executed rolling updates', async t => {
+  const f = fixture(t);
+  assert.throws(() => f.jobs.cancel(f.job.id, 'selected'), /before any resource changes/);
+  f.blockHealth(true); await f.jobs.run(f.job.id);
+  assert.equal(f.jobs.get(f.job.id, 'selected').status, 'failed');
+  assert.equal(f.jobs.get(f.job.id, 'selected').canCancel, false);
+  assert.throws(() => f.jobs.cancel(f.job.id, 'selected'), /before any resource changes/);
+  assert.throws(() => f.jobs.assertIdle('selected', f.settings.groupId), /owns this group/);
+  f.blockHealth(false); f.jobs.retry(f.job.id, 'selected'); await f.jobs.run(f.job.id);
+  assert.equal(f.jobs.get(f.job.id, 'selected').status, 'complete');
+  assert.throws(() => f.jobs.cancel(f.job.id, 'selected'), /before any resource changes/);
+});

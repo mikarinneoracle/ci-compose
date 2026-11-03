@@ -105,7 +105,7 @@ test('master Edit Save retains group settings independently of card and omits ma
   assert.match(f.confirmations[0], /surplus replicas above the minimum will be deleted/);
   vm.runInContext('renderEditAutoscalingSummary()', f.context);
   assert.equal(f.panel.hidden, false);
-  assert.match(f.panel.textContent, /other group settings and the LB are retained/);
+  assert.match(f.panel.textContent, /scaling signal\/probe, cooldown.*existing LB, networking and readiness settings are retained/);
 });
 
 test('child Save is blocked before any API request', async () => {
@@ -151,4 +151,19 @@ test('changing selected configuration during enablement review cannot submit the
   vm.runInContext('confirmAutoscalingEnablement = recordOtherReview',f.context);
   await f.run();assert.equal(f.requests.some(r=>r.method==='DELETE'||r.url.includes('/container-instances?')),false);
   assert.equal(f.saveButton.disabled,false);
+});
+
+test('master editor submits the reviewed signal/cooldown policy and includes it in confirmation', async () => {
+  const f = fixture({ rollingJob: true });
+  f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'group', ciComposeRole: 'master' };
+  const saved = f.context.configurationResources.PHP.autoscaling;
+  saved.minReplicas = 2; saved.maxReplicas = 4; saved.scaleOutEnabled = true; saved.cooldownSeconds = 60;
+  saved.signal = { source: 'httpProbe', path: '/work', thresholdMs: 350, windowSeconds: 60, consecutiveWindows: 2, minRequests: 60, timeoutMs: 5000 };
+  await f.run();
+  const request = f.requests.find(r => r.url.startsWith('/api/oci/container-instances?') && r.method === 'POST');
+  assert.ok(request, f.notices.join('\n'));
+  assert.deepEqual(request.body.autoscalingPolicy, { signal: saved.signal, cooldownSeconds: 60 });
+  assert.match(f.confirmations.at(-1), /httpProbe on \/work; threshold 350ms for 2 consecutive 60s windows; cooldown 60s/);
+  assert.equal(request.body.autoscalingBounds.minReplicas, 2);
+  assert.equal(f.requests.some(r => r.method === 'DELETE'), false);
 });

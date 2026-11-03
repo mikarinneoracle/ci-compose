@@ -253,11 +253,12 @@
                                         <progress class="w-100" max="1" value="0"></progress><p class="small mt-2" data-count></p>
                                         <p class="text-warning" data-error role="status"></p><ol class="small" data-events style="max-height:240px;overflow:auto"></ol>
                                         <button type="button" class="btn btn-warning" data-resume hidden>Resume update</button>
+                                        <button type="button" class="btn btn-secondary" data-cancel-update hidden>Cancel update</button>
                                         <p class="small text-muted mt-3 mb-0">Closing this window does not stop the operation. Deployment status continues to refresh on the main page.</p>
                                     </section>
                                     <div id="loadBalancerDetails"></div>
                                 </div>
-                                <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button></div>
+                                <div class="modal-footer"><div id="loadBalancerFooterActions" class="me-auto"></div><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button></div>
                             </div></div>
                         </div>
 
@@ -1133,7 +1134,7 @@ FROM mikarinneoracle/ci-sidecar-os:0.1.1
                             multiple containers, sidecars, volumes, OCI File Storage Service file systems, and networking configurations.
                         </p>
                         <div class="alert alert-warning mt-3" role="alert">
-                            <strong>Notice:</strong> This software (version 2.0.0) is currently intended for experimental use and evaluation purposes.
+                            <strong>Notice:</strong> This software (version 2.0.0-beta.1 — BETA) is currently intended for experimental use and evaluation purposes.
                             It is not recommended for production environments at this time.
                         </div>
                     </div>

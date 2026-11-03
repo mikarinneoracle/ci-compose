@@ -21,7 +21,8 @@ async function listSubnets(config, run = runFile) {
   const result = JSON.parse(stdout);
   if (!Array.isArray(result.data)) throw new Error('OCI CLI returned an invalid subnet list');
   return result.data.filter(subnet => subnet['lifecycle-state'] === 'AVAILABLE').map(subnet => ({
-    id: subnet.id, displayName: subnet['display-name'], cidrBlock: subnet['cidr-block']
+    id: subnet.id, displayName: subnet['display-name'], cidrBlock: subnet['cidr-block'],
+    prohibitPublicIpOnVnic: subnet['prohibit-public-ip-on-vnic']
   }));
 }
 

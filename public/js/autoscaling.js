@@ -1,5 +1,6 @@
 // Master-only autoscaling controls. No OCI credentials or application secrets are stored here.
 let reviewedAutoscaling = null;
+const rollingJobFinished = job => ['complete', 'cancelled'].includes(job?.status);
 let deploymentBalancers = { scope: '', entries: new Map() };
 let recoveredAutoscaling = { scope: '', masterId: null, settings: null };
 function autoscalingCardSettings() {
@@ -72,7 +73,7 @@ function renderDeploymentBalancers() {
     if (!card || !panel) return;
     if (loadBalancerModalContext && loadBalancerModalContext.scope !== autoscalingCardLinkScope()) closeLoadBalancerDetails();
     const entries = deploymentBalancers.scope === autoscalingCardLinkScope() ? [...deploymentBalancers.entries.values()].map(entry => ({ ...entry, job: jobForBalancer(entry.id, entry.groupId) })) : [];
-    for (const job of currentRollingJobs().filter(job => job.status !== 'complete')) {
+    for (const job of currentRollingJobs().filter(job => !rollingJobFinished(job))) {
         if (!entries.some(entry => entry.job?.id === job.id)) entries.push({ id: job.replacementId || job.sourceMasterId, name: job.deploymentName || 'Deployment group', job, data: null });
     }
     card.hidden = entries.length === 0;
@@ -155,7 +156,7 @@ async function loadAutoscalingSubnets(selectedSubnet) {
         if (!response.ok || !data.success) throw new Error(data.error || 'Could not load subnets');
         select.replaceChildren(new Option(data.data.length ? 'Select a subnet...' : 'No subnets found', ''));
         data.data.forEach(subnet => select.appendChild(new Option(
-            `${subnet.displayName || subnet.id}${subnet.cidrBlock ? ` (${subnet.cidrBlock})` : ''}`, subnet.id)));
+            `${subnet.displayName || subnet.id}${subnet.cidrBlock ? ` (${subnet.cidrBlock})` : ''}${typeof subnet.prohibitPublicIpOnVnic === 'boolean' ? ` · ${subnet.prohibitPublicIpOnVnic ? 'Private' : 'Public'}` : ''}`, subnet.id)));
         select.value = selectedSubnet || '';
     } catch (error) {
         if (request !== autoscalingSubnetRequest) return;
@@ -332,9 +333,11 @@ function renderLoadBalancerDetails(data, context) {
         ${data.operationError ? `<p class="text-warning small">${value(data.operationError)}</p>` : ''}
         ${data.lastError ? `<p class="text-warning small">Controller error: ${value(data.lastError.code)}. See controller logs for details.</p>` : ''}
         <h5 class="border-bottom pb-2">Backends</h5><div class="table-responsive"><table class="table table-hover"><thead class="table-light"><tr><th>Health</th><th>Name</th><th>IP Address</th><th>Port</th></tr></thead><tbody>
-        ${members.map(member => `<tr><td><span class="badge bg-${member.backendHealth === 'OK' ? 'success' : ['CRITICAL','ERROR'].includes(member.backendHealth) ? 'danger' : 'warning text-dark'}">${value(member.backendHealth)}</span></td><td><strong>${value(member.name)}</strong></td><td>${value(member.privateIp)}</td><td>${value(lb?.backendPort)}</td></tr>`).join('')}</tbody></table></div>
-        ${members.filter(member => member.lifecycleState !== 'DELETED').length > data.minReplicas ? `<button type="button" class="btn btn-warning mt-3" data-scale-down ${context.job && context.job.status !== 'complete' || data.rollingUpdate || data.stale || data.pending || data.stateMode !== 'runtime' || members.some(member => member.lifecycleState !== 'ACTIVE') ? 'disabled' : ''}>Scale down to minimum (${value(data.minReplicas)})</button>` : ''}`;
-    panel.querySelector('[data-scale-down]')?.addEventListener('click', () => runGroupOperation(context.instanceId, 'scaleDown'));
+        ${members.map(member => `<tr><td><span class="badge bg-${member.backendHealth === 'OK' ? 'success' : ['CRITICAL','ERROR'].includes(member.backendHealth) ? 'danger' : 'warning text-dark'}">${value(member.backendHealth)}</span></td><td><strong>${value(member.name)}</strong></td><td>${value(member.privateIp)}</td><td>${value(lb?.backendPort)}</td></tr>`).join('')}</tbody></table></div>`;
+    const actions = document.getElementById('loadBalancerFooterActions');
+    if (!actions) return;
+    actions.innerHTML = `${members.filter(member => member.lifecycleState !== 'DELETED').length > data.minReplicas ? `<button type="button" class="btn btn-warning" data-scale-down ${context.job && !rollingJobFinished(context.job) || data.rollingUpdate || data.stale || data.pending || data.stateMode !== 'runtime' || members.some(member => member.lifecycleState !== 'ACTIVE') ? 'disabled' : ''}>Scale down to minimum (${value(data.minReplicas)})</button>` : ''}`;
+    actions.querySelector('[data-scale-down]')?.addEventListener('click', () => runGroupOperation(context.instanceId, 'scaleDown'));
 }
 async function runGroupOperation(instanceId, kind) {
     const configId = configurationState.id;
@@ -369,7 +372,9 @@ function renderAutoscalingCard() {
         add.title = settings?.enabled ? 'Already configured. Use the pencil button to edit.' : 'Add auto-scaling configuration';
     }
     const labels = `<div class="d-flex flex-wrap gap-2"><span class="badge bg-success">LB enabled</span><span class="badge bg-${settings?.scaleOutEnabled ? 'success' : 'warning text-dark'}">Auto-scaling ${settings?.scaleOutEnabled ? 'ON' : 'OFF'}</span></div>`;
-    panel.innerHTML = settings?.enabled ? `<div class="d-flex justify-content-between align-items-start gap-2"><div id="autoscalingCardStatusLabels">${labels}</div><div class="d-flex gap-1 flex-shrink-0"><button type="button" class="btn btn-success btn-sm" onclick="showAutoscalingSettings()" title="Edit auto-scaling configuration" aria-label="Edit auto-scaling configuration"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="btn btn-danger btn-sm" onclick="deleteAutoscalingConfiguration()" ${!configurationResources[getConfiguration().projectName]?.autoscaling ? 'disabled' : ''} title="Delete saved auto-scaling configuration" aria-label="Delete auto-scaling configuration"><i class="bi bi-trash" aria-hidden="true"></i></button></div></div>` : '<p class="text-muted mb-0">Not configured</p>';
+    panel.innerHTML = settings?.enabled ? `<div class="d-flex justify-content-between align-items-start gap-2"><div id="autoscalingCardStatusLabels">${labels}</div><div class="d-flex gap-1 flex-shrink-0"><button type="button" class="btn btn-success btn-sm" onclick="showAutoscalingSettings()" title="Edit auto-scaling configuration" aria-label="Edit auto-scaling configuration"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="btn btn-danger btn-sm" onclick="deleteAutoscalingConfiguration()" ${!configurationResources[getConfiguration().projectName]?.autoscaling ? 'disabled' : ''} title="Delete saved auto-scaling configuration" aria-label="Delete auto-scaling configuration"><i class="bi bi-trash" aria-hidden="true"></i></button></div></div>` : configurationResources[getConfiguration().projectName]?.removeAutoscaling
+        ? '<p class="text-muted mb-0">Configuration removed. Apply with master Edit → Save.</p>'
+        : '<p class="text-muted mb-0">Not configured</p>';
     renderDeploymentBalancers();
 }
 async function deleteAutoscalingConfiguration() {
@@ -404,7 +409,7 @@ function renderEditAutoscalingSummary() {
             return;
         }
         panel.hidden = false;
-        panel.textContent = 'Save performs a rolling update: the master is replaced first, then replicas one at a time. Each replacement must pass LB readiness checks before continuing. Saved minimum, maximum, automatic scale-out and drain-time settings apply through this Save; other group settings and the LB are retained. With automatic scale-out OFF, the group is resized to the saved minimum. Surplus replicas are removed. At least one healthy peer is required for uninterrupted service; a single-instance group has an interruption. IP addresses may change and ephemeral data will be lost.';
+        panel.textContent = 'Save performs a rolling update: the master is replaced first, then replicas one at a time. Each replacement must pass LB readiness checks before continuing. Saved minimum, maximum, automatic scale-out, scaling signal/probe, cooldown and drain-time settings apply through this Save; existing LB, networking and readiness settings are retained. With automatic scale-out OFF, the group is resized to the saved minimum. Surplus replicas are removed. At least one healthy peer is required for uninterrupted service; a single-instance group has an interruption. IP addresses may change and ephemeral data will be lost.';
         return;
     }
     const settings = configurationResources[getConfiguration().projectName]?.autoscaling;
@@ -519,19 +524,26 @@ function rememberRollingJob(job, configId, scope = autoscalingCardLinkScope()) {
 function currentRollingJobs() {
     const scope = autoscalingCardLinkScope();
     return [...rollingJobViews.values()].filter(view => view.configId === configurationState.id && view.scope === scope).map(view => view.job)
-        .sort((a,b) => Number(a.status === 'complete') - Number(b.status === 'complete') || b.createdAt - a.createdAt);
+        .sort((a,b) => Number(rollingJobFinished(a)) - Number(rollingJobFinished(b)) || b.createdAt - a.createdAt);
 }
 function jobForBalancer(instanceId, groupId) {
-    return currentRollingJobs().find(job => job.status !== 'complete' && (groupId && job.groupId === groupId || job.sourceMasterId === instanceId || job.replacementId === instanceId));
+    return currentRollingJobs().find(job => !rollingJobFinished(job) && (groupId && job.groupId === groupId || job.sourceMasterId === instanceId || job.replacementId === instanceId));
 }
 function renderRollingProgress(job, configId = configurationState.id, scope = autoscalingCardLinkScope()) {
     rememberRollingJob(job, configId, scope);
     const context = loadBalancerModalContext;
     if (!context || context.configId !== configId || context.scope !== scope || scope !== autoscalingCardLinkScope()) return;
-    if (!context.job && job.status === 'complete') return;
+    if (!context.job && rollingJobFinished(job)) return;
     if (context.job?.id !== job.id) {
         const related = context.groupId && context.groupId === job.groupId || job.sourceMasterId === context.instanceId || job.replacementId === context.instanceId;
-        if (!related || context.job && (context.job.status !== 'complete' || job.createdAt < context.job.createdAt)) return;
+        if (!related || context.job && (!rollingJobFinished(context.job) || job.createdAt < context.job.createdAt)) return;
+    }
+    if (job.status === 'cancelled') {
+        context.job = null;
+        const panel = document.getElementById('loadBalancerOperationProgress');
+        if (panel) panel.hidden = true;
+        void refreshLoadBalancerDetails(context);
+        return;
     }
     context.job = job;
     const previousId = context.instanceId;
@@ -559,6 +571,20 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
         } catch (error) { if (loadBalancerModalContext === context) panel.querySelector('[data-error]').textContent = error.message; }
         finally { event.target.disabled = false; }
     };
+    const cancel = panel.querySelector('[data-cancel-update]');
+    cancel.hidden = !job.canCancel;
+    cancel.onclick = async event => {
+        if (loadBalancerModalContext !== context || context.scope !== autoscalingCardLinkScope()) return;
+        if (!confirm('Cancel this update? No resources have been changed. Review the configuration, then use master Edit → Save to start a new operation.')) return;
+        event.target.disabled = true;
+        try {
+            const response = await fetch(buildOCIUrl(`/api/autoscaling/rolling-updates/${encodeURIComponent(job.id)}/cancel`, { configId }), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            const result = await response.json(); if (!response.ok) throw new Error(result.error);
+            renderRollingProgress(result.job, configId, scope); renderRollingNotice(result.job, configId, scope);
+            showNotification(result.job.message, 'success');
+        } catch (error) { if (loadBalancerModalContext === context) panel.querySelector('[data-error]').textContent = error.message; }
+        finally { event.target.disabled = false; }
+    };
     panel.querySelector('[data-events]').replaceChildren(...(job.events || []).map(event => {
         const item = document.createElement('li'); item.textContent = `${new Date(event.at).toLocaleTimeString()} · ${event.message}`; return item;
     }));
@@ -566,7 +592,7 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
     context.lastJobStatus = job.status;
 }
 function renderBalancerOperationBadge(job) {
-    if (!job || job.status === 'complete') return '';
+    if (!job || rollingJobFinished(job)) return '';
     const removing = ['delete', 'detach'].includes(job.kind);
     const label = job.status === 'failed' ? (removing ? 'Removal stopped' : 'Update stopped')
         : removing ? (job.phase === 'deleting' && !job.current ? `Deleting ${job.settings?.loadBalancer?.type === 'nlb' ? 'NLB' : 'LB'}` : 'Removing group')
@@ -608,7 +634,7 @@ async function refreshRollingUpdateNotice() {
         const data = await response.json(); if (!response.ok || scope !== autoscalingCardLinkScope()) return;
         for (const [key, view] of rollingJobViews) if (view.scope === scope && !data.jobs.some(job => job.id === view.job.id)) rollingJobViews.delete(key);
         data.jobs.forEach(job => rememberRollingJob(job, configId, scope));
-        const job = data.jobs.find(item => item.status !== 'complete');
+        const job = data.jobs.find(item => !rollingJobFinished(item));
         renderRollingNotice(job, configId, scope);
         const context = loadBalancerModalContext;
         const associated = context && jobForBalancer(context.instanceId, context.groupId);

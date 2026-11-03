@@ -59,8 +59,9 @@ Tuloste kertoo keskiarvon, p95:n, virheet ja vastausmäärät konttitunnisteitta
 Skaalauksen pitäisi lisätä tunnisteita ja laskea vasteaikoja. OCI:ssa tapahtuva
 skaalaus on vielä erikseen todennettava testillä.
 
-Kuorman lopettaminen ei poista replikoita automaattisesti. Käytä masterin
-**Scale down**- tai **Disable / dismantle group** -toimintoa. Verkon ja porttien
+Kuorman lopettaminen ei poista replikoita automaattisesti. Avaa LB-riviltä
+**Load Balancer Details** ja valitse **Scale down to minimum**. Masterin
+**Delete** poistaa vahvistuksen jälkeen koko ryhmän ja LB/NLB:n. Verkon ja porttien
 avaukset ovat käyttäjän vastuulla; CI Compose ei muuta niitä.
 
 Tietoturvaversiot, tarkistuksen rajaukset ja skannausraportit:
@@ -87,9 +88,9 @@ YAML määrittelee `logs`-volyymin polkuun `/var/log`; käytä samaa LogWriteris
 Aseta valitun konfiguraation log group vastaamaan kohdelokia. Varaa LogWriterille
 0.5 GB ja 0.25 vCPU; PHP:lle 1 GB ja 0.5 vCPU ja controllerille 0.5 GB ja 0.25 vCPU.
 Controller `0.1.1` saa jaetun volyymin automaattisesti, kun tämä LogWriter löytyy.
-Controller ja sen lokin lukija jäävät vain masteriin. Tavalliset sidecarit kopioituvat
-edelleen replikoihin. Myös controllerin poiston yhteydessä tämä LogWriter poistuu
-korvaavasta deploymentista.
+Vain controller jää masteriin. Kaikki käyttäjän sidecarit, myös tämä
+LogWriter, kopioituvat replikoihin ja säilyvät standalone-korvauksessa, kun
+auto-scaling poistetaan.
 
 Käytä **Policies Setup** -näkymän yhteistä policy-listaa olemassa olevalle
 dynamic groupille. Lista sisältää LB/NLB-oikeudet ja `use log-content` -oikeuden.
@@ -124,7 +125,7 @@ valitse **Save**. Tarkista vahvistuksesta instanssimäärä ja drain-aika.
 Etenemismodaali näyttää masterin ja replikoiden vaihdon. Pidä samalla kevyt
 HTTP-kuorma LB:n osoitteeseen ja tarkista onnistuneet vastaukset sekä uudet
 sovellusasetukset. Palvelin jatkaa työtä, vaikka modaali suljetaan; avaa se
-uudelleen **View update progress** -painikkeesta. Tämä on erillinen hyväksymistesti,
+uudelleen painamalla **Load balancer** -riviä. Tämä on erillinen hyväksymistesti,
 ei vielä todennettu katkeamaton OCI-päivitys. Katso [rolling update -ohje](../../docs/ROLLING_UPDATES.md).
 
 ### Backend-IP-tunniste, 2026-11-03
