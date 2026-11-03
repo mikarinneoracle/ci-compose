@@ -4610,6 +4610,7 @@ async function saveCIChanges(instanceId) {
         if (createData.job || createData.jobId) {
             const jobId = createData.job?.id || createData.jobId;
             exitEditMode();
+            if (currentEditingInstance?.id === instanceId && configurationState.id === editConfigId) closeDetailsModal();
             trackRollingUpdate(jobId, configurationState.id, createData.job);
             await loadContainerInstances();
             return;

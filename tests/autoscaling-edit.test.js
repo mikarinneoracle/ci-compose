@@ -25,7 +25,7 @@ function fixture({ enabled = true, createFails = false, deleteFails = false, app
     buildFileStorageVolumes: () => [], buildFileStorageVolumeMounts: () => [],
     buildOCIUrl: (path, params = {}) => path + (params.configId ? `?configId=${params.configId}` : ''),
     showNotification: text => notices.push(text), confirm: text => { confirmations.push(text); return approved; },
-    bootstrap: { Modal: { getInstance: () => null } }, exitEditMode() {}, loadContainerInstances: async () => {}, recordRollingProgress: async (id, configId) => { notices.push(`job:${id}:${configId}`); },
+    bootstrap: { Modal: { getInstance: () => null } }, exitEditMode() {}, closeDetailsModal: () => notices.push('details:closed'), loadContainerInstances: async () => {}, recordRollingProgress: async (id, configId) => { notices.push(`job:${id}:${configId}`); },
     fetch: async (url, options = {}) => {
       requests.push({ url, method: options.method || 'GET', body: options.body && JSON.parse(options.body) });
       const result = url.includes('/autoscaling/validate') ? { settings } : options.method === 'POST' && !url.endsWith('/validate')
@@ -123,6 +123,8 @@ test('master Save tracks job progress in the background and never deletes the so
   assert.equal(request.body.rollingUpdate, true);
   assert.equal(f.requests.some(item => item.method === 'DELETE'), false);
   assert.ok(f.notices.includes('job:rolling-job:selected'));
+  assert.equal(f.notices.filter(item => item === 'details:closed').length, 1);
+  assert.ok(f.notices.indexOf('details:closed') < f.notices.indexOf('job:rolling-job:selected'));
 });
 
 test('explicitly removed configuration uses standalone replacement confirmation and the server job', async () => {

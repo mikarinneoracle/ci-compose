@@ -68,3 +68,25 @@ test('active group confirmation describes rolling drain/health and paused scalin
   assert.match(confirmations[0],/Members restart one at a time after drain and health checks/);
   assert.doesNotMatch(confirmations[0],/controller is stopped first/);
 });
+
+test('accepted group operation closes only its originating details modal and never opens LB details', async () => {
+  for (const scenario of ['accepted', 'cancelled', 'failed', 'navigated', 'changed-config']) {
+    const events = [];
+    const context = vm.createContext({
+      configurationState: { id: 'selected' }, currentEditingInstance: { id: 'master' },
+      buildOCIUrl: path => path, confirm: () => scenario !== 'cancelled',
+      closeDetailsModal: () => events.push('closed'), showNotification: () => events.push('error'),
+      fetch: async (url, options = {}) => {
+        if (options.method !== 'POST') return { ok: true, json: async () => ({ plan: { master: { name: 'master' }, children: [], token: 'reviewed' } }) };
+        if (scenario === 'navigated') context.currentEditingInstance = { id: 'other' };
+        if (scenario === 'changed-config') context.configurationState.id = 'other';
+        return { ok: scenario !== 'failed', json: async () => ({ job: { id: 'job' }, error: 'Rejected' }) };
+      }
+    });
+    vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'), 'utf8'), context);
+    context.progress = () => events.push('tracked');
+    vm.runInContext('trackRollingUpdate = progress; showRollingUpdateProgress = () => { throw new Error("LB modal must stay closed"); }', context);
+    await vm.runInContext("runGroupOperation('master', 'restart')", context);
+    assert.deepEqual(events, scenario === 'accepted' ? ['closed', 'tracked'] : scenario === 'cancelled' ? [] : scenario === 'failed' ? ['error'] : ['tracked'], scenario);
+  }
+});

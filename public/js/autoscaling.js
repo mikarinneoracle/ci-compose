@@ -361,6 +361,7 @@ async function runGroupOperation(instanceId, kind) {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Group operation failed');
+        if (configurationState.id === configId && typeof currentEditingInstance !== 'undefined' && currentEditingInstance?.id === instanceId) closeDetailsModal();
         trackRollingUpdate(result.job.id, configId, result.job);
     } catch (error) { showNotification(error.message, 'error'); }
 }
