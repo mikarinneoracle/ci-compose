@@ -1,12 +1,15 @@
 'use strict';
 const { createHash } = require('node:crypto');
 const { GROUP_TAG, ROLE_TAG, OP_TAG } = require('./model');
+const { executeGroupPower } = require('./group-power');
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 const remaining = i => i.lifecycleState !== 'DELETED';
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 
 async function operationPlan({ settings, adapter, master, configuration }, kind) {
-  if (!['delete', 'scaleDown'].includes(kind)) conflict('Unknown group operation');
+  if (!['delete', 'scaleDown', 'stop', 'restart'].includes(kind)) conflict('Unknown group operation');
+  const power = ['stop', 'restart'].includes(kind);
+  if (power && settings.stateMode !== 'runtime') conflict('Use master Edit → Save to upgrade this legacy group before group Stop or Restart');
   if (kind === 'scaleDown' && settings.stateMode !== 'runtime') conflict('Use master Edit → Save to upgrade this legacy group before scaling down');
   const members = (await adapter.listInstances()).filter(i => i.freeformTags?.[GROUP_TAG] === settings.groupId && remaining(i));
   if (members.some(i => i.compartmentId !== settings.compartmentId || !['master', 'child'].includes(i.freeformTags[ROLE_TAG])) ||
@@ -18,7 +21,8 @@ async function operationPlan({ settings, adapter, master, configuration }, kind)
   const children = members.filter(i => i.freeformTags[ROLE_TAG] === 'child').sort((a,b) =>
     Number(b.displayName?.match(/ auto-scaled (\d+)$/)?.[1] || 0) - Number(a.displayName?.match(/ auto-scaled (\d+)$/)?.[1] || 0) || b.id.localeCompare(a.id));
   if (kind === 'scaleDown' && (members.some(i => i.lifecycleState !== 'ACTIVE') || members.length <= settings.minReplicas)) conflict('Wait for active members above the deployed minimum before scaling down');
-  const targets = kind === 'delete' ? children : children.slice(0, members.length - settings.minReplicas);
+  if (power && members.some(i => !['ACTIVE', 'INACTIVE'].includes(i.lifecycleState))) conflict('Wait for stable ACTIVE or INACTIVE members before group Stop or Restart');
+  const targets = kind === 'delete' || power ? children : children.slice(0, members.length - settings.minReplicas);
   const summary = { kind, groupId: settings.groupId, master: { id: master.id, name: master.displayName }, minimum: settings.minReplicas,
     balancer: balancer ? { id: balancer.id, type: settings.loadBalancer.type } : null,
     children: targets.map(i => ({ id: i.id, name: i.displayName })) };
@@ -28,6 +32,7 @@ async function operationPlan({ settings, adapter, master, configuration }, kind)
 
 // Uses the same private, resumable checkpoints as rolling application updates.
 async function executeOperation(engine, job, { adapter }) {
+  if (['stop', 'restart'].includes(job.kind)) return executeGroupPower(engine, job, adapter);
   const settings = job.plan.settings;
   const read = async id => { try { return (await adapter.getTaggedInstance(id)).instance; } catch (e) { if (e.statusCode === 404) return null; throw e; } };
   const members = async () => {

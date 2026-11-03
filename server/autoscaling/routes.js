@@ -90,7 +90,7 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
   });
   app.post('/api/oci/container-instances/:instanceId/autoscaling/operations', async (req, res) => {
     try {
-      if (req.body.confirm !== true) return res.status(400).json({ success: false, error: 'confirm=true is required for group deletion or scale down' });
+      if (req.body.confirm !== true) return res.status(400).json({ success: false, error: 'confirm=true is required for group deletion, scale down, stop or restart' });
       if (!rollingJobs) throw new Error('Group operation engine is unavailable');
       const context = await groupContext(req);
       rollingJobs.assertIdle(context.configuration.id, context.settings.groupId);

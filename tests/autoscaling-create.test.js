@@ -180,3 +180,18 @@ test('master Edit Save applies the reviewed scaling policy to the replacement co
   assert.equal(updated.groupId, deployed.groupId);
   assert.equal(s.requests.length, 1, 'only the initial create runs inline; replacement belongs to rolling job');
 });
+
+test('generic individual Stop and Restart reject managed masters and children before issuing any power calls', async () => {
+  const s = server(); let mutations = 0;
+  s.clients.containerInstancesClient.stopContainerInstance = async () => { mutations++; };
+  s.clients.containerInstancesClient.restartContainerInstance = async () => { mutations++; };
+  for (const role of ['master', 'child']) for (const action of ['stop', 'restart']) {
+    s.clients.containerInstancesClient.getContainerInstance = async () => ({ containerInstance: { id: 'member', freeformTags: { ciComposeGroup: 'group', ciComposeRole: role } } });
+    let code = 200; let data;
+    await s.routes.get(`POST /api/oci/container-instances/:instanceId/${action}`)({ params: { instanceId: 'member' }, query: {} }, {
+      status(value) { code = value; return this; }, json(value) { data = value; }
+    });
+    assert.equal(code, 409); assert.match(data.error, /Stop group or Restart group/);
+  }
+  assert.equal(mutations, 0);
+});

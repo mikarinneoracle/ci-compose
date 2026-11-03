@@ -55,6 +55,17 @@ The maximum is a ceiling, not a target. If adding one replica brings measured la
 
 Planned **Duplicate** support will create an independent group with a fresh group ID, its own LB/NLB and the configured minimum instance count, after reviewing the copied application/sidecar and scaling settings. Planned **Resource Manager export** requires a tested definition of group ownership and lifecycle; current single-instance Terraform export does not represent a complete managed group. Both features remain disabled until implemented and tested.
 
+### Stop and restart a deployment group
+
+The master has **Stop group** and **Restart group** controls. Both preview the master and all replicas for confirmation, then run as resumable server jobs shown in the LB modal. Individual power controls remain unavailable on replicas.
+
+- **Stop group** stops the master/controller first, then every replica, including a late replica discovered after the controller stops. The stopped instances, group settings and LB/NLB remain. The LB may continue to report ACTIVE while its backends become unhealthy.
+- **Restart group** uses a checkpointed stop/start cycle: stop the controller first, stop/start replicas one at a time and wait for existing LB backend health, then start the master last. It also starts a group previously stopped with Stop group. A failed replica step leaves the controller stopped until Resume can complete the replicas. Where no LB exists, ACTIVE instance state is used instead of LB health.
+
+Neither operation creates/deletes instances, rewrites master tags, or changes the LB/NLB, listener or backend registration. These are power operations, not Edit → Save application updates: saved template changes are not applied. Process state is interrupted and a single-instance group has an outage; uninterrupted service is not guaranteed. Mutable image tags may resolve to updated images when instances start. Use the existing LB modal's **Resume update** after resolving a failed step; local checkpoints prevent re-cycling a member whose stop/start already succeeded. Runtime-mode groups are required; upgrade legacy groups through Edit → Save first.
+
+These group power controls are covered by local tests; real OCI stop/restart acceptance is still pending in this beta.
+
 ### Rolling updates, removal and recovery
 
 - **Master Edit → Save** drains, deletes and recreates the master once, then handles replicas one at a time. Each required replacement must pass backend health checks before the update continues. At least one healthy peer is required to keep serving while a member is replaced; a one-instance group has an interruption. IP addresses may change and ephemeral data is lost.

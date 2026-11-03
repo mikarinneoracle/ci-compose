@@ -191,6 +191,16 @@ class OciAdapter {
     try { await this.ci.deleteContainerInstance({ containerInstanceId: id }); }
     catch (error) { if (error.statusCode !== 404) throw error; }
   }
+  async setGroupInstancePower(id, role, action) {
+    if (!['start', 'stop'].includes(action)) throw new Error('Invalid group power action');
+    const { instance, etag } = await this.getTaggedInstance(id);
+    if (instance.compartmentId !== this.settings.compartmentId || instance.freeformTags?.[GROUP_TAG] !== this.settings.groupId || instance.freeformTags?.[ROLE_TAG] !== role) throw new Error('Instance ownership does not match this deployment');
+    const target = action === 'start' ? 'ACTIVE' : 'INACTIVE';
+    if (instance.lifecycleState === target) return;
+    if (instance.lifecycleState !== (action === 'start' ? 'INACTIVE' : 'ACTIVE') || !etag) throw new Error('Instance state or ETag changed before group power action; review and Resume');
+    const request = { containerInstanceId: id, ifMatch: etag, retryConfiguration: common.NoRetryConfigurationDetails };
+    return action === 'start' ? this.ci.startContainerInstance(request) : this.ci.stopContainerInstance(request);
+  }
   validateBalancer(balancer) {
     const config = this.settings.loadBalancer;
     const listeners = Object.values(balancer.listeners || {});

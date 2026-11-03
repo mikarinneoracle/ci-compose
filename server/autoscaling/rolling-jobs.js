@@ -87,9 +87,9 @@ class RollingJobs {
       deploymentName: context.master.displayName,
       plan: { settings: context.settings, details }, sourceMasterId: context.master.id,
       targets: summary.children, balancerId: summary.balancer?.id || null,
-      target: kind === 'scaleDown' ? context.settings.minReplicas : kind === 'detach' ? 1 : 0,
-      status: 'running', phase: 'preflight', message: kind === 'delete' ? 'Deleting the deployment group' : kind === 'detach' ? 'Replacing the group with a standalone application' : 'Scaling down to the deployed minimum',
-      createdAt: this.clock(), completed: 0, total: summary.children.length + (kind === 'scaleDown' ? 0 : 2), events: [] };
+      target: ['stop', 'restart'].includes(kind) ? summary.children.length + 1 : kind === 'scaleDown' ? context.settings.minReplicas : kind === 'detach' ? 1 : 0,
+      status: 'running', phase: 'preflight', message: kind === 'stop' ? 'Stopping the deployment group' : kind === 'restart' ? 'Restarting the deployment group' : kind === 'delete' ? 'Deleting the deployment group' : kind === 'detach' ? 'Replacing the group with a standalone application' : 'Scaling down to the deployed minimum',
+      createdAt: this.clock(), completed: 0, total: summary.children.length + (kind === 'scaleDown' ? 0 : ['stop', 'restart'].includes(kind) ? 1 : 2), events: [] };
     this.persist(job); this.schedule(() => this.run(id)); return this.public(job);
   }
   retry(id, configId) {

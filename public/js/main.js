@@ -3123,9 +3123,9 @@ async function displayContainerInstanceDetails(instance) {
     const isDeleted = (instance.lifecycleState || '').toUpperCase() === 'DELETED';
     const canEdit = instance.lifecycleState !== 'UPDATING' && instance.lifecycleState !== 'CREATING' && instance.lifecycleState !== 'DELETING' && instance.lifecycleState !== 'DELETED';
     const editDisabledAttr = canEdit ? '' : 'disabled';
-    // For deleted CIs, always enable the restart button (which will restore)
+    // Deleted standalone instances can be restored; managed groups cannot be restored individually.
     // For active CIs, enable restart if not in a transitional state
-    const canRestart = isDeleted ? true : (instance.lifecycleState !== 'UPDATING' && instance.lifecycleState !== 'CREATING' && instance.lifecycleState !== 'DELETING' && instance.lifecycleState !== 'DELETED' && instance.lifecycleState !== 'FAILED');
+    const canRestart = instance.freeformTags?.ciComposeGroup && isDeleted ? false : isDeleted ? true : (instance.lifecycleState !== 'UPDATING' && instance.lifecycleState !== 'CREATING' && instance.lifecycleState !== 'DELETING' && instance.lifecycleState !== 'DELETED' && instance.lifecycleState !== 'FAILED');
     const restartDisabledAttr = canRestart ? '' : 'disabled';
     const canDelete = instance.lifecycleState !== 'UPDATING' && instance.lifecycleState !== 'CREATING' && instance.lifecycleState !== 'DELETING' && instance.lifecycleState !== 'DELETED';
     const deleteDisabledAttr = canDelete ? '' : 'disabled';
@@ -3138,10 +3138,10 @@ async function displayContainerInstanceDetails(instance) {
     html += '</button>';
     }
     html += `<button class="btn ${isDeleted ? 'btn-primary' : 'btn-info'} me-2" id="detailsRestartBtn" onclick="restartContainerInstance('${containerInstanceId}')" ${restartDisabledAttr}>`;
-    html += `<i class="bi ${isDeleted ? 'bi-arrow-counterclockwise' : 'bi-arrow-clockwise'}"></i> ${isDeleted ? 'Restore' : 'Restart'}`;
+    html += `<i class="bi ${isDeleted ? 'bi-arrow-counterclockwise' : 'bi-arrow-clockwise'}"></i> ${instance.freeformTags?.ciComposeGroup ? 'Restart group' : isDeleted ? 'Restore' : 'Restart'}`;
     html += '</button>';
     html += `<button class="btn btn-light me-2" id="detailsStopBtn" onclick="stopContainerInstance('${containerInstanceId}')" ${restartDisabledAttr}>`;
-    html += '<i class="bi bi-stop"></i> Stop';
+    html += `<i class="bi bi-stop"></i> ${instance.freeformTags?.ciComposeGroup ? 'Stop group' : 'Stop'}`;
     html += '</button>';
     html += `<button class="btn btn-danger me-2" id="detailsDeleteBtn" onclick="deleteContainerInstance('${containerInstanceId}')" ${deleteDisabledAttr}>`;
     html += '<i class="bi bi-trash"></i> Delete';
@@ -4898,6 +4898,10 @@ function closeDetailsModal() {
 
 // Restart container instance (or restore if deleted)
 async function restartContainerInstance(instanceId) {
+    if (currentEditingInstance?.id === instanceId && currentEditingInstance.freeformTags?.ciComposeGroup) {
+        if (currentEditingInstance.freeformTags.ciComposeRole !== 'master') return showNotification('Manage this group through its master.', 'warning');
+        return runGroupOperation(instanceId, 'restart');
+    }
     try {
         // First, check the actual instance state
         const instanceResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`));
@@ -5272,6 +5276,10 @@ async function restartContainerInstance(instanceId) {
 
 // Stop container instance
 async function stopContainerInstance(instanceId) {
+    if (currentEditingInstance?.id === instanceId && currentEditingInstance.freeformTags?.ciComposeGroup) {
+        if (currentEditingInstance.freeformTags.ciComposeRole !== 'master') return showNotification('Manage this group through its master.', 'warning');
+        return runGroupOperation(instanceId, 'stop');
+    }
     // Confirm stop action
     if (!confirm('Are you sure you want to stop this container instance?')) {
         return;

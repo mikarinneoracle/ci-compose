@@ -350,6 +350,8 @@ async function runGroupOperation(instanceId, kind) {
         const names = plan.children.map(child => child.name).join(', ') || 'none';
         const text = kind === 'delete'
             ? `Delete the entire deployment group "${plan.master.name}"?\nMaster: ${plan.master.name}\nReplicas (${plan.children.length}): ${names}\n${plan.balancer ? `${plan.balancer.type.toUpperCase()}: ${plan.balancer.id}` : 'No LB/NLB found.'}\nAll group members and the LB/NLB will be deleted. Ephemeral data will be lost. External persistent storage and the saved project configuration will remain.`
+            : ['stop', 'restart'].includes(kind)
+            ? `${kind === 'stop' ? 'Stop' : 'Restart'} the entire deployment group \"${plan.master.name}\"?\nMaster: ${plan.master.name}\nReplicas (${plan.children.length}): ${names}\nThe controller is stopped first. ${kind === 'restart' ? 'Replicas are stopped and started one at a time; the master starts last. Mutable image tags may pull updated images.' : 'All replicas are then stopped. Use Restart group to start the group again.'} Service may be interrupted. The LB/NLB, backend configuration, instance IDs and group settings are retained.`
             : `Scale down "${plan.master.name}" to its deployed minimum of ${plan.minimum} instances, including the master?\nDelete replicas (${plan.children.length}): ${names}\nThe master and LB/NLB will remain. Ephemeral replica data will be lost. Automatic scaling may add capacity again if load remains high.`;
         if (!confirm(text) || configurationState.id !== configId) return;
         const response = await fetch(buildOCIUrl(`${path}/operations`, { configId }), {
@@ -555,7 +557,7 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
     const panel = document.getElementById('loadBalancerOperationProgress');
     if (!panel) return;
     panel.hidden = false;
-    panel.querySelector('[data-operation-title]').textContent = ({ delete: 'Delete deployment group', scaleDown: 'Scale down to minimum', detach: 'Remove auto-scaling group' })[job.kind] || 'Rolling update';
+    panel.querySelector('[data-operation-title]').textContent = ({ delete: 'Delete deployment group', scaleDown: 'Scale down to minimum', detach: 'Remove auto-scaling group', stop: 'Stop deployment group', restart: 'Restart deployment group' })[job.kind] || 'Rolling update';
     panel.querySelector('[data-phase]').textContent = job.message;
     panel.querySelector('[data-count]').textContent = `${job.completed} / ${job.total} steps complete`;
     const progress = panel.querySelector('progress'); progress.max = job.total; progress.value = job.completed;
@@ -594,7 +596,7 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
 function renderBalancerOperationBadge(job) {
     if (!job || rollingJobFinished(job)) return '';
     const removing = ['delete', 'detach'].includes(job.kind);
-    const label = job.status === 'failed' ? (removing ? 'Removal stopped' : 'Update stopped')
+    const label = ['stop', 'restart'].includes(job.kind) ? (job.status === 'failed' ? `${job.kind === 'stop' ? 'Stop' : 'Restart'} failed` : job.kind === 'stop' ? 'Stopping group' : 'Restarting group') : job.status === 'failed' ? (removing ? 'Removal stopped' : 'Update stopped')
         : removing ? (job.phase === 'deleting' && !job.current ? `Deleting ${job.settings?.loadBalancer?.type === 'nlb' ? 'NLB' : 'LB'}` : 'Removing group')
         : ({ preflight: 'Checking', bootstrap: 'Preparing', draining: 'Draining', master: 'Replacing', creating: 'Creating', deleting: 'Deleting', health: 'Health check', finishing: 'Verifying' })[job.phase] || 'Updating';
     return `<span class="badge bg-${job.status === 'failed' ? 'warning text-dark' : 'info'}" title="Open update progress">${label}</span>`;

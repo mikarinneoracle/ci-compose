@@ -39,6 +39,16 @@ The master uses restart policy `ALWAYS` so the controller can recover after proc
 
 Child names use the complete master deployment name (`nginx 1 auto-scaled 1`, `nginx 1 auto-scaled 2`, ...), checking all listed instances, including deleted instances. Membership is determined by group tags, never by display-name similarity. Replicas show a notice directing application edits and scale-down to the master instead of individual management buttons. Master Edit → Save uses a dedicated replacement path; ordinary duplicate/restore paths refuse to copy managed group metadata or controllers. Master Edit → Save performs a rolling update; automatic master failover remains outside this version.
 
+## Group Stop and Restart
+
+For runtime-mode managed masters, **Stop group** and **Restart group** replace the individual labels. Both require a selected-configuration preview, confirmation and an unchanged plan token before a resumable job is queued. Managed member calls to generic individual stop/restart endpoints are rejected; ordinary standalone behavior is unchanged.
+
+Stop halts the master/controller first and then every replica. Restart stops the master/controller, performs stop/start on each replica in turn, waits for its existing LB backend to become healthy and starts the master last. Restart also starts an already INACTIVE group. The controller cannot scale while it is stopped. Late children accepted just before the controller stops are discovered and included. Other overlapping operations are blocked until the job completes; use Resume after a failure. Unavailable/foreign resources stop the operation rather than causing unrelated power actions.
+
+No instance create/delete, master tag update, LB lifecycle/configuration write or backend register/drain/deregister is issued by these power jobs. The LB remains allocated with its listener and IP; backend health changes naturally. Without an existing LB, restart waits for ACTIVE instance state. A replica readiness timeout stops further progress, leaving the controller stopped until recovery. If the final master health check fails after its start, the master may already be running; Resume verifies its state without cycling it again. Member IDs and deployed settings are retained; saved template changes still require Edit → Save. Do not assume uninterrupted service or consistent new image contents when mutable tags have been republished. SDK power calls use fresh ownership checks, ETags and disabled automatic retries; persisted stop/start stages make lost responses resumable without repeating a completed cycle.
+
+Implementation has local regression coverage; selected-scope OCI acceptance of group stop/restart is pending.
+
 ## Planned: Duplicate and Resource Manager export
 
 Duplicate and Save in Resource Manager are currently unavailable for managed LB/auto-scaling groups, including masters with automatic scale-out OFF and all replicas. Their buttons are hidden and their UI action handlers reject managed members before opening the create form or generating/uploading Terraform. Standalone deployments keep both functions.

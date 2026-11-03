@@ -111,9 +111,15 @@ The shared `projectResources.autoscaling` field holds the approved configuration
 | GET | `/api/oci/container-instances/:instanceId/autoscaling/policies` | `configId`; preview generated exact-master matching rule and controller policies. Optional `audit=true` checks existence and contents of only that master's generated dynamic group and policy, without writes. |
 | POST | `/api/oci/container-instances/:instanceId/autoscaling/policies` | `configId`; body `confirm: true`. Create/reuse matching controller IAM objects using the selected caller profile in its tenancy home region. Unrelated/conflicting IAM objects are not overwritten. |
 
-All OCI-backed group operations validate master compartment and region against the selected configuration. Ordinary manual clone/restore payloads cannot contain managed group tags or a controller container. Individual group-member Delete is rejected, including the retired `preserveAutoscalingChildren` bypass. Generic stop/restart reject replicas. Use the confirmed group-operation routes below; master tags remain immutable.
+All OCI-backed group operations validate master compartment and region against the selected configuration. Ordinary manual clone/restore payloads cannot contain managed group tags or a controller container. Individual group-member Delete is rejected, including the retired `preserveAutoscalingChildren` bypass. Generic stop/restart reject all managed members, including masters. Use confirmed group Stop/Restart on the master. Use the confirmed group-operation routes below; master tags remain immutable.
 
 The new lab is served at `/autoscaling-php.html`; its public example assets are under `/lab-assets/autoscaling-php/`.
+
+### Group power operations
+
+Use `GET /api/oci/container-instances/:instanceId/autoscaling/operation-plan?configId=...&kind=stop` or `kind=restart` on the master to preview all members. POST the same master's `/autoscaling/operations?configId=...` with `{kind:"stop"|"restart", confirm:true, planToken}` to queue a local resumable job. All members must initially be ACTIVE or INACTIVE, in the selected compartment/group; runtime-mode groups are required. Generic individual power endpoints reject managed members.
+
+Stop halts the controller first, then replicas. Restart uses stop/start, handles replicas sequentially and starts the master last; it can start an INACTIVE group. Jobs discover late children, retain instance IDs/tags, and issue no LB/backend writes. Existing LB health is read on restart; without an LB, ACTIVE state is used. Failures use the normal selected-scope progress and Resume endpoints. Real OCI acceptance is pending; local tests cover ordering, scope, lost-response recovery and unchanged LB configuration.
 
 ### Rolling update progress
 

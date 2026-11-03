@@ -1,0 +1,56 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const main = fs.readFileSync(require.resolve('../public/js/main'), 'utf8');
+const restart = main.slice(main.indexOf('async function restartContainerInstance('), main.indexOf('// Stop container instance\n'));
+const stop = main.slice(main.indexOf('async function stopContainerInstance('), main.indexOf('// Save to Resource Manager\n'));
+const footerStart = main.indexOf('// Edit, Save, Cancel, Restart, Delete, and Close buttons');
+const footer = main.slice(footerStart, main.indexOf('    detailsDiv.innerHTML = html;', footerStart));
+
+test('master Stop/Restart route through group preview; children never reach individual power endpoints', async () => {
+  for (const role of ['master', 'child']) {
+    const calls = [], notices = [];
+    const context = vm.createContext({
+      currentEditingInstance: { id: 'member', freeformTags: { ciComposeGroup: 'group', ciComposeRole: role } },
+      runGroupOperation(id, kind) { calls.push([id,kind]); }, showNotification(text) { notices.push(text); },
+      fetch() { assert.fail('Must not call individual power/restore endpoints'); }
+    });
+    vm.runInContext(restart + '\n' + stop, context);
+    await vm.runInContext("restartContainerInstance('member'); stopContainerInstance('member')", context);
+    assert.deepEqual(calls, role === 'master' ? [['member','restart'],['member','stop']] : []);
+    assert.equal(notices.length, role === 'child' ? 2 : 0);
+  }
+});
+
+test('master footer explicitly says Restart group and Stop group; standalone controls retain their labels', () => {
+  for (const managed of [true,false]) {
+    const context = vm.createContext({ html: '', containerInstanceId: 'master', isAutoscalingReplica: false,
+      instance: { lifecycleState: 'ACTIVE', freeformTags: managed ? { ciComposeGroup: 'group', ciComposeRole: 'master' } : {} } });
+    const html = vm.runInContext(footer+'\nhtml;', context);
+    assert.equal(html.includes('Restart group'), managed); assert.equal(html.includes('Stop group'), managed);
+    assert.match(html,/detailsRestartBtn/); assert.match(html,/detailsStopBtn/);
+  }
+});
+
+test('power confirmation previews the whole group and retains LB; Cancel sends no mutation and approval queues selected kind', async () => {
+  for (const kind of ['stop','restart']) for (const approved of [false,true]) {
+    const requests = [], confirmations = [], progress = [];
+    const context = vm.createContext({ configurationState: { id: 'selected' },
+      buildOCIUrl:(path,params)=>`${path}?configId=${params.configId}&kind=${params.kind || ''}`,
+      confirm:text=>{confirmations.push(text); return approved;}, showNotification:text=>assert.fail(text),
+      fetch:async(url,options={})=>{requests.push({url,options});return {ok:true,json:async()=>options.method==='POST'?{job:{id:'power'}}:{plan:{master:{name:'PHP 3'},children:[{id:'child',name:'replica'}],token:'reviewed'}}};}
+    });
+    vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'),'utf8'),context);
+    context.progress = async(id,cid)=>progress.push([id,cid]); vm.runInContext('showRollingUpdateProgress = progress',context);
+    await vm.runInContext(`runGroupOperation('master','${kind}')`,context);
+    assert.match(confirmations[0],/entire deployment group/); assert.match(confirmations[0],/replica/);
+    assert.match(confirmations[0],/LB\/NLB, backend configuration, instance IDs and group settings are retained/);
+    assert.equal(requests.length, approved ? 2 : 1);
+    if (approved) {
+      assert.deepEqual(JSON.parse(requests[1].options.body),{kind,confirm:true,planToken:'reviewed'});
+      assert.deepEqual(progress,[['power','selected']]);
+    }
+  }
+});

@@ -1848,7 +1848,7 @@ app.post('/api/oci/container-instances/:instanceId/restart', async (req, res) =>
     const existing = await containerInstancesClient.getContainerInstance({ containerInstanceId: instanceId });
     rollingJobs.assertIdle(null, existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]);
 
-    if (existing.containerInstance.freeformTags?.[autoscaling.ROLE_TAG] === 'child') return res.status(409).json({ success: false, error: 'Auto-scaled replica. Manage this group through its master.' });
+    if (existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]) return res.status(409).json({ success: false, error: 'Managed group members cannot be stopped or restarted individually. Use Stop group or Restart group on the master.' });
 
     const restartContainerInstanceRequest = {
       containerInstanceId: instanceId
@@ -1876,7 +1876,7 @@ app.post('/api/oci/container-instances/:instanceId/stop', async (req, res) => {
     const existing = await containerInstancesClient.getContainerInstance({ containerInstanceId: instanceId });
     rollingJobs.assertIdle(null, existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]);
 
-    if (existing.containerInstance.freeformTags?.[autoscaling.ROLE_TAG] === 'child') return res.status(409).json({ success: false, error: 'Auto-scaled replica. Manage this group through its master.' });
+    if (existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]) return res.status(409).json({ success: false, error: 'Managed group members cannot be stopped or restarted individually. Use Stop group or Restart group on the master.' });
 
     const stopContainerInstanceRequest = {
       containerInstanceId: instanceId

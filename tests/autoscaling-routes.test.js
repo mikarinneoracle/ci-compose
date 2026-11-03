@@ -179,3 +179,19 @@ test('preflight cancellation endpoint enforces selected configuration before rel
   assert.equal(result.status, 200); assert.equal(result.data.job.status, 'cancelled');
   assert.deepEqual(cancelled, [['job', 'selected']]); assert.equal(f.writes(), 0);
 });
+
+test('group Stop and Restart require confirmation, current reviewed membership and selected scope before queuing', async () => {
+  for (const kind of ['stop', 'restart']) {
+    const queued = [];
+    const f = fixture({ stateMode: 'runtime' }, { assertIdle() {}, startOperation(...args) { queued.push(args); return { id: kind, status: 'running' }; } });
+    const endpoint = `${route}/operations`;
+    assert.equal((await call(f, 'POST', endpoint, { kind })).status, 400);
+    assert.equal((await call(f, 'POST', endpoint, { kind, confirm: true }, {})).status, 400);
+    const preview = await call(f, 'GET', `${route}/operation-plan`, {}, { configId: 'selected', kind });
+    assert.equal(preview.status, 200); assert.equal(preview.data.plan.kind, kind);
+    assert.equal((await call(f, 'POST', endpoint, { kind, confirm: true, planToken: 'stale' })).status, 409);
+    assert.equal(queued.length, 0);
+    assert.equal((await call(f, 'POST', endpoint, { kind, confirm: true, planToken: preview.data.plan.token })).status, 202);
+    assert.equal(queued.length, 1); assert.equal(queued[0][1], kind); assert.equal(f.writes(), 0);
+  }
+});
