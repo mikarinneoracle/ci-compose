@@ -25,8 +25,11 @@ const yaml = require('js-yaml');
 const configStore = require('./server/config-store');
 const ContainerPortTags = require('./public/js/container-port-tags');
 const autoscaling = require('./server/autoscaling/model');
+const { loadMasterRedeploy, prepareMasterRedeploy } = require('./server/autoscaling/redeploy');
+const { RollingJobs } = require('./server/autoscaling/rolling-jobs');
+const { OciAdapter } = require('./server/autoscaling/oci');
+const { RuntimeCache } = require('./server/autoscaling/runtime-cache');
 const { registerRoutes: registerAutoscalingRoutes } = require('./server/autoscaling/routes');
-const { setupControllerPolicies } = require('./server/autoscaling/policies');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -165,7 +168,7 @@ function summarizeCreateContainerInstanceDetails(details = {}) {
   };
 }
 
-async function createContainerInstanceRaw(requestConfig, containerInstancesClient, createContainerInstanceDetails) {
+async function createContainerInstanceRaw(requestConfig, containerInstancesClient, createContainerInstanceDetails, retryToken) {
   const requestProvider = createOCIProviderWithRegion(requestConfig);
   const signer = new common.DefaultRequestSigner(requestProvider);
   const endpoint = containerInstancesClient.endpoint;
@@ -178,7 +181,8 @@ async function createContainerInstanceRaw(requestConfig, containerInstancesClien
     bodyContent: JSON.stringify(createContainerInstanceDetails),
     pathParams: {},
     headerParams: {
-      'Content-Type': common.Constants.APPLICATION_JSON
+      'Content-Type': common.Constants.APPLICATION_JSON,
+      ...(retryToken ? { 'opc-retry-token': retryToken } : {})
     },
     queryParams: {}
   });
@@ -1329,23 +1333,71 @@ app.post('/api/oci/container-instances/validate', async (req, res) => {
   }
 });
 
-registerAutoscalingRoutes(app, { getScope: getConfigurationScope, getRequestConfig: getOCIRequestConfig,
-  createProvider: createOCIProviderWithRegion, createClients: createOCIClients });
+const rollingJobs = new RollingJobs({ createContext: async job => {
+  const configuration = configStore.get(job.configId);
+  if (!configuration || configuration.config.compartmentId !== job.plan.settings.compartmentId || configuration.config.region !== job.plan.settings.region) {
+    throw new Error('The rolling update configuration was removed or its scope changed. Restore it before resuming.');
+  }
+  const provider = createOCIProviderWithRegion(job.requestConfig);
+  const adapter = new OciAdapter(provider, job.plan.settings);
+  return { adapter, client: adapter.ci };
+} });
+registerAutoscalingRoutes(app, { getScope: getConfigurationScope, getRequestConfig: getOCIRequestConfig, rollingJobs, runtimeCache: new RuntimeCache(),
+  createProvider: createOCIProviderWithRegion, createClients: createOCIClients,
+  saveDisabledConfiguration: async ({ configuration }) => {
+    const projectResources = { ...configuration.projectResources };
+    delete projectResources.autoscaling;
+    const saved = configStore.update(configuration.id, { name: configuration.name, revision: configuration.revision,
+      config: configuration.config, projectResources });
+    if (!saved) throw new Error('Selected configuration no longer exists');
+  } });
 
 // Container Instances - Create Container Instance
 app.post('/api/oci/container-instances', async (req, res) => {
   let createSummary;
+  let redeployContext;
 
   try {
     const requestConfig = getOCIRequestConfig(req);
-    if ((req.body.containers || []).some(c => c.displayName === autoscaling.CONTROLLER_NAME) || req.body.freeformTags?.[autoscaling.GROUP_TAG]) {
+    if ((req.body.containers || []).some(autoscaling.isController) || req.body.freeformTags?.[autoscaling.GROUP_TAG]) {
       return res.status(400).json({ success: false, error: 'Autoscaling group metadata and controller containers are managed automatically; do not restore or clone them manually' });
     }
-    if (req.body.autoscaling?.enabled) {
+    if (req.body.redeployMasterId) {
+      req.body.rollingUpdate = true;
+      const { configuration, compartmentId } = getConfigurationScope(req);
+      const region = configuration.config.region;
+      if (compartmentId !== req.body.compartmentId || (requestConfig.region && requestConfig.region !== region)) {
+        return res.status(403).json({ success: false, error: 'Master redeployment must use the selected configuration compartment and region' });
+      }
+      requestConfig.region = region;
+      redeployContext = await loadMasterRedeploy(createOCIClients(requestConfig).containerInstancesClient, req.body.redeployMasterId, { compartmentId, region });
+      redeployContext.stateMode = 'runtime';
+      if (req.body.removeAutoscaling === true) {
+        redeployContext.configuration = configuration;
+        redeployContext.requestConfig = requestConfig;
+      }
+      if (req.body.removeAutoscaling === true && (configuration.projectResources?.autoscaling?.enabled || configuration.projectResources?.removeAutoscaling !== true)) {
+        return res.status(409).json({ success: false, error: 'Remove the saved Auto-scaling configuration before saving a standalone replacement' });
+      }
+      rollingJobs.assertIdle(String(req.query.configId), redeployContext.settings.groupId);
+      if (req.body.rollingUpdate === true) {
+        if (req.body.autoscalingBounds) {
+          const saved = autoscaling.normalizeSettings(configuration.projectResources?.autoscaling, { compartmentId, region });
+          const bounds = req.body.autoscalingBounds;
+          if (!saved || ['minReplicas', 'maxReplicas', 'scaleOutEnabled'].some(key => bounds[key] !== saved[key]) || bounds.drainSeconds !== saved.rollingUpdate.drainSeconds) {
+            return res.status(409).json({ success: false, error: 'Save and review the minimum, maximum and drain time in the Auto-scaling configuration first' });
+          }
+          redeployContext.settings = { ...redeployContext.settings, minReplicas: saved.minReplicas, maxReplicas: saved.maxReplicas,
+            scaleOutEnabled: saved.scaleOutEnabled, rollingUpdate: saved.rollingUpdate };
+        }
+      }
+      req.body.autoscaling = req.body.removeAutoscaling === true ? undefined : redeployContext.settings;
+    } else if (req.body.autoscaling?.enabled) {
       const { configuration, compartmentId } = getConfigurationScope(req);
       if (compartmentId !== req.body.compartmentId) return res.status(403).json({ success: false, error: 'Deployment compartment does not match the selected configuration' });
-      const planned = autoscaling.normalizeSettings(req.body.autoscaling, { compartmentId, region: configuration.config.region });
-      const saved = autoscaling.normalizeSettings(configuration.projectResources?.autoscaling, { compartmentId, region: configuration.config.region });
+      if (req.body.autoscaling.loadBalancer?.id) return res.status(400).json({ success: false, error: 'The deployment manages its own load balancer; an external LB/NLB OCID is not supported' });
+      const planned = autoscaling.normalizeSettings(req.body.autoscaling, { compartmentId, region: configuration.config.region, projectName: configuration.config.projectName || configuration.name });
+      const saved = autoscaling.normalizeSettings(configuration.projectResources?.autoscaling, { compartmentId, region: configuration.config.region, projectName: configuration.config.projectName || configuration.name });
       if (JSON.stringify(planned) !== JSON.stringify(saved)) return res.status(409).json({ success: false, error: 'Save the reviewed autoscaling configuration before creating the master' });
       if (requestConfig.region && requestConfig.region !== planned.region) return res.status(400).json({ success: false, error: 'Autoscaling region must match the selected configuration' });
       requestConfig.region = planned.region;
@@ -1662,8 +1714,25 @@ app.post('/api/oci/container-instances', async (req, res) => {
     // Ports should be specified in the container configuration if needed
     // We skip ingressIps in the creation request
 
-    if (req.body.autoscaling?.enabled) {
-      containerInstanceDetails = autoscaling.prepareMaster(containerInstanceDetails, req.body.autoscaling, { region: req.body.autoscaling.region });
+    let redeployPlan;
+    if (redeployContext && req.body.removeAutoscaling === true) {
+      const { operationPlan } = require('./server/autoscaling/group-operations');
+      const latest = getConfigurationScope(req).configuration;
+      if (latest.revision !== redeployContext.configuration.revision || latest.projectResources?.autoscaling?.enabled || latest.projectResources?.removeAutoscaling !== true) {
+        return res.status(409).json({ success: false, error: 'Configuration changed during review. Review the removal intent again before saving.' });
+      }
+      if (!containerInstanceDetails.containers.some(c => Number(ContainerPortTags.port(containerInstanceDetails.freeformTags, c.displayName)) === redeployContext.settings.loadBalancer.backendPort)) {
+        return res.status(400).json({ success: false, error: 'Keep the existing backend port while removing auto-scaling so replacement readiness can be verified. Change the port afterward on the standalone deployment.' });
+      }
+      redeployContext.adapter = new OciAdapter(createOCIProviderWithRegion(requestConfig), redeployContext.settings);
+      const summary = await operationPlan(redeployContext, 'delete');
+      const job = rollingJobs.startOperation(redeployContext, 'detach', summary, containerInstanceDetails);
+      return res.status(202).json({ success: true, job });
+    } else if (redeployContext) {
+      redeployPlan = prepareMasterRedeploy(redeployContext, containerInstanceDetails);
+      containerInstanceDetails = redeployPlan.details;
+    } else if (req.body.autoscaling?.enabled) {
+      containerInstanceDetails = autoscaling.prepareMaster(containerInstanceDetails, req.body.autoscaling, { region: req.body.autoscaling.region, stateMode: 'runtime' });
     }
 
     const createContainerInstanceRequest = {
@@ -1672,26 +1741,16 @@ app.post('/api/oci/container-instances', async (req, res) => {
 
     createSummary = summarizeCreateContainerInstanceDetails(containerInstanceDetails);
 
-    const response = hasOciFssVolumes(containerInstanceDetails.volumes)
-      ? await createContainerInstanceRaw(requestConfig, containerInstancesClient, containerInstanceDetails)
-      : await containerInstancesClient.createContainerInstance(createContainerInstanceRequest);
-    
-    let controllerPolicies;
-    const warnings = [];
-    if (req.body.autoscaling?.enabled && req.body.autoscaling.automatePolicies) {
-      const controller = containerInstanceDetails.containers.find(c => c.displayName === autoscaling.CONTROLLER_NAME);
-      const settings = JSON.parse(controller.environmentVariables.CI_COMPOSE_AUTOSCALING);
-      try {
-        controllerPolicies = await setupControllerPolicies(settings, { ...response.containerInstance,
-          compartmentId: containerInstanceDetails.compartmentId, freeformTags: containerInstanceDetails.freeformTags },
-          createOCIProviderWithRegion(requestConfig), identityClient);
-      } catch (error) {
-        // The master already exists. Do not hide its successful creation or retry the entire deployment.
-        warnings.push('Master created, but controller IAM setup failed. Use Configure controller IAM in the master details to retry after checking IAM privileges.');
-        console.error(`Controller IAM setup failed (${error.statusCode || error.code || 'error'})`);
-      }
+    if (redeployPlan && req.body.rollingUpdate === true) {
+      const job = rollingJobs.start(redeployPlan, { configId: String(req.query.configId), requestConfig });
+      return res.status(202).json({ success: true, job });
     }
-    res.json({ success: true, data: response.containerInstance, ...(controllerPolicies ? { controllerPolicies } : {}), ...(warnings.length ? { warnings } : {}) });
+
+    const response = hasOciFssVolumes(containerInstanceDetails.volumes)
+        ? await createContainerInstanceRaw(requestConfig, containerInstancesClient, containerInstanceDetails)
+        : await containerInstancesClient.createContainerInstance(createContainerInstanceRequest);
+
+    res.json({ success: true, data: response.containerInstance });
   } catch (error) {
     console.error('Error creating container instance:', error);
     if (createSummary) {
@@ -1707,6 +1766,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
     };
 
     if (error.statusCode) responseBody.statusCode = error.statusCode;
+    if (error.jobId) responseBody.jobId = error.jobId;
     if (error.opcRequestId) responseBody.opcRequestId = error.opcRequestId;
     if (error.ociCode) responseBody.ociCode = error.ociCode;
     if (error.ociMessage) responseBody.ociMessage = error.ociMessage;
@@ -1745,8 +1805,9 @@ app.delete('/api/oci/container-instances/:instanceId', async (req, res) => {
     const instanceId = req.params.instanceId;
 
     const existing = await containerInstancesClient.getContainerInstance({ containerInstanceId: instanceId });
-    if (existing.containerInstance.freeformTags?.[autoscaling.ROLE_TAG] === 'master' && req.query.preserveAutoscalingChildren !== 'true') {
-      return res.status(409).json({ success: false, error: 'Deleting an autoscaling master stops scaling and leaves its children and load balancer running. Explicit preserveAutoscalingChildren=true acknowledgement is required.' });
+    rollingJobs.assertIdle(null, existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]);
+    if (existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]) {
+      return res.status(409).json({ success: false, error: 'Managed group members cannot be deleted individually. Use Delete on the master to confirm deletion of the whole group.' });
     }
 
     const deleteContainerInstanceRequest = {
@@ -1773,6 +1834,10 @@ app.post('/api/oci/container-instances/:instanceId/restart', async (req, res) =>
   try {
     const { containerInstancesClient } = createOCIClients(getOCIRequestConfig(req));
     const instanceId = req.params.instanceId;
+    const existing = await containerInstancesClient.getContainerInstance({ containerInstanceId: instanceId });
+    rollingJobs.assertIdle(null, existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]);
+
+    if (existing.containerInstance.freeformTags?.[autoscaling.ROLE_TAG] === 'child') return res.status(409).json({ success: false, error: 'Auto-scaled replica. Manage this group through its master.' });
 
     const restartContainerInstanceRequest = {
       containerInstanceId: instanceId
@@ -1797,6 +1862,10 @@ app.post('/api/oci/container-instances/:instanceId/stop', async (req, res) => {
   try {
     const { containerInstancesClient } = createOCIClients(getOCIRequestConfig(req));
     const instanceId = req.params.instanceId;
+    const existing = await containerInstancesClient.getContainerInstance({ containerInstanceId: instanceId });
+    rollingJobs.assertIdle(null, existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]);
+
+    if (existing.containerInstance.freeformTags?.[autoscaling.ROLE_TAG] === 'child') return res.status(409).json({ success: false, error: 'Auto-scaled replica. Manage this group through its master.' });
 
     const stopContainerInstanceRequest = {
       containerInstanceId: instanceId
@@ -2673,8 +2742,9 @@ app.post('/api/docker-compose/export', async (req, res) => {
   }
 });
 
-app.get('/autoscaling-nginx.html', (req, res) => res.sendFile(path.join(__dirname, 'labs', 'autoscaling-nginx.html')));
-app.use('/lab-assets/autoscaling-nginx', express.static(path.join(__dirname, 'labs', 'autoscaling-nginx')));
+app.get('/autoscaling-php.html', (req, res) => res.sendFile(path.join(__dirname, 'labs', 'autoscaling-php.html')));
+app.get('/autoscaling-nginx.html', (req, res) => res.redirect('/autoscaling-php.html'));
+app.use('/lab-assets/autoscaling-php', express.static(path.join(__dirname, 'labs', 'autoscaling-php')));
 
 // Serve labs HTML files
 app.get('/labs.html', (req, res) => {

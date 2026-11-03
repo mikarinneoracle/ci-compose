@@ -16,6 +16,7 @@ function policyPlan(settings, masterId, dynamicGroupId) {
       `Allow ${subject} to use network-security-groups in ${location}`);
   }
   if (settings.signal.source === 'lbMetrics' && settings.scaleOutEnabled) statements.push(`Allow ${subject} to read metrics in ${location} where target.metrics.namespace = 'oci_lbaas'`);
+  if (settings.controllerLogEnabled) statements.push(`Allow ${subject} to use log-content in ${location}`);
   return {
     name: `ci-compose-autoscaler-${settings.groupId}`,
     matchingRule: `ALL {resource.type = 'computecontainerinstance', resource.id = '${masterId}'}`,
@@ -23,6 +24,28 @@ function policyPlan(settings, masterId, dynamicGroupId) {
   };
 }
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
+async function auditControllerPolicies(settings, master, provider, identity) {
+  if (master.freeformTags?.[GROUP_TAG] !== settings.groupId || master.compartmentId !== settings.compartmentId) throw new Error('Master does not match the policy scope');
+  const tenancyId = provider.getTenantId();
+  const subscriptions = await identity.listRegionSubscriptions({ tenancyId });
+  const home = subscriptions.items.find(region => region.isHomeRegion);
+  if (!home) throw new Error('Tenancy home region could not be resolved for IAM inspection');
+  identity.regionId = home.regionName;
+  const expected = policyPlan(settings, master.id, '<dynamic-group-ocid>');
+  // Audit only the generated IAM objects for this exact master, never arbitrary policies.
+  const [groups, policies] = await Promise.all([
+    paginate(page => identity.listDynamicGroups({ compartmentId: tenancyId, name: expected.name, page }), r => r.items),
+    paginate(page => identity.listPolicies({ compartmentId: settings.compartmentId, name: expected.name, page }), r => r.items)
+  ]);
+  const group = groups.find(item => item.name === expected.name && item.lifecycleState !== 'DELETED');
+  const policy = policies.find(item => item.name === expected.name && item.lifecycleState !== 'DELETED');
+  const plan = policyPlan(settings, master.id, group?.id || '<dynamic-group-ocid>');
+  return { name: plan.name, homeRegion: home.regionName,
+    dynamicGroup: { exists: Boolean(group), id: group?.id || null, matchingRuleMatches: Boolean(group && group.matchingRule === plan.matchingRule), owned: group?.freeformTags?.[GROUP_TAG] === settings.groupId },
+    policy: { exists: Boolean(policy), id: policy?.id || null, owned: policy?.freeformTags?.[GROUP_TAG] === settings.groupId,
+      missingStatements: plan.statements.filter(statement => !policy?.statements?.includes(statement)) },
+    plan, limitation: 'Checks only this master-specific generated group and policy; does not evaluate permissions granted through other IAM groups or policies.' };
+}
 async function setupControllerPolicies(settings, master, provider, identity) {
   if (master.freeformTags?.[GROUP_TAG] !== settings.groupId || master.compartmentId !== settings.compartmentId) throw new Error('Master does not match the policy scope');
   const tenancyId = provider.getTenantId();
@@ -54,4 +77,4 @@ async function setupControllerPolicies(settings, master, provider, identity) {
   }
   return { dynamicGroupId: group.id, policyId: policy.id, homeRegion: home.regionName, ...plan };
 }
-module.exports = { policyPlan, setupControllerPolicies };
+module.exports = { policyPlan, setupControllerPolicies, auditControllerPolicies };

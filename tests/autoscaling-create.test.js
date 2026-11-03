@@ -7,19 +7,33 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { normalizeSettings, CONTROLLER_NAME } = require('../server/autoscaling/model');
 function server() {
-  const routes = new Map(); const requests = [];
-  const app = { use() {}, listen() {}, get(p, h) { routes.set(`GET ${p}`, h); }, post(p, h) { routes.set(`POST ${p}`, h); }, put() {}, delete() {} };
+  const routes = new Map(); const requests = []; const rollingPlans = [];
+  const app = { use() {}, listen() {}, get(p, h) { routes.set(`GET ${p}`, h); }, post(p, h) { routes.set(`POST ${p}`, h); }, put() {}, delete(p,h) {routes.set(`DELETE ${p}`,h);} };
   const file = path.join(__dirname, '../server.js'); const realRequire = createRequire(file);
   const express = Object.assign(() => app, { json() {}, static() {} });
   const planned = normalizeSettings({ enabled: true, region: 'us-phoenix-1', compartmentId: 'compartment',
-    loadBalancer: { type: 'lb', id: 'ocid1.loadbalancer.oc1.phx.example', containerName: 'nginx', backendPort: 8080 } });
+    loadBalancer: { type: 'lb', create: { displayName: 'nginx LB', subnetIds: ['subnet'] }, containerName: 'nginx', backendPort: 8080 } });
   const clients = {
     identityClient: { async listAvailabilityDomains() { return { items: [{ name: 'AD-1' }] }; } },
     virtualNetworkClient: { async getSubnet() { return { subnet: { prohibitPublicIpOnVnic: true } }; } },
     containerInstancesClient: { async createContainerInstance(request) { requests.push(request); return { containerInstance: { ...request.createContainerInstanceDetails, id: 'master-id' } }; } }
   };
   const context = vm.createContext({
-    require(name) { if (name === 'express') return express; if (name.startsWith('oci-')) return {}; return realRequire(name); },
+    require(name) {
+      if (name === 'express') return express;
+      if (name.startsWith('oci-')) return {};
+      if (name === './server/autoscaling/rolling-jobs') return { RollingJobs: class {
+        assertIdle() {}
+        start(plan) { rollingPlans.push(plan); return { id: 'job', status: 'running' }; }
+        startOperation(context,kind,summary,details) { rollingPlans.push({kind,summary,details,context});return {id:'operation',status:'running'}; }
+      } };
+      if (name === './server/autoscaling/oci') return { OciAdapter: class {
+        constructor(provider,settings) {this.settings=settings;}
+        async listInstances() {return (await clients.containerInstancesClient.listContainerInstances()).containerInstanceCollection.items;}
+        async findBalancer() {return {id:'lb',compartmentId:'compartment',freeformTags:{ciComposeGroup:this.settings.groupId}};}
+      } };
+      return realRequire(name);
+    },
     __dirname: path.dirname(file), process, console: { error() {} },
     clients, planned, scope: { compartmentId: 'compartment', configuration: { config: { region: 'us-phoenix-1' }, projectResources: { autoscaling: planned } } }
   });
@@ -40,7 +54,7 @@ function server() {
     });
     return { code, data };
   }
-  return { requests, planned, clients, context, body, call };
+  return { requests, rollingPlans, planned, clients, context, body, call, routes };
 }
 test('real deployment REST path injects exactly one controller and preserves application ports', async () => {
   const s = server(); const result = await s.call();
@@ -60,12 +74,77 @@ test('unsaved settings and manually copied controller/group metadata are rejecte
   assert.equal((await s.call(copied)).code, 400);
   assert.equal(s.requests.length, 0);
 });
-test('failed IAM bootstrap reports a successful master plus warning without retrying deployment creation', async () => {
+test('retired automatic IAM flag cannot create IAM resources during deployment', async () => {
   const s = server(); s.planned.automatePolicies = true;
-  s.clients.identityClient.listRegionSubscriptions = async () => { const e = new Error('Not authorized'); e.statusCode = 403; throw e; };
+  let iamCalls = 0;
+  s.clients.identityClient.listRegionSubscriptions = async () => { iamCalls++; throw new Error('IAM must not be called'); };
   const body = s.body(); body.autoscaling.automatePolicies = true;
   const result = await s.call(body);
   assert.equal(result.code, 200); assert.equal(result.data.success, true);
   assert.equal(result.data.data.id, 'master-id'); assert.equal(s.requests.length, 1);
-  assert.match(result.data.warnings[0], /Master created/);
+  assert.equal(iamCalls, 0);
+  assert.equal(result.data.controllerPolicies, undefined);
+  assert.equal(JSON.parse(s.requests[0].createContainerInstanceDetails.containers.find(c => c.displayName === CONTROLLER_NAME).environmentVariables.CI_COMPOSE_AUTOSCALING).automatePolicies, false);
+});
+
+test('REST master edit validates then queues rolling work without inline cloud mutations', async () => {
+  const s = server(); const initial = await s.call();
+  const original = { ...s.requests[0].createContainerInstanceDetails, id: 'old', lifecycleState: 'ACTIVE' };
+  const controller = original.containers.find(c => c.displayName === CONTROLLER_NAME);
+  original.containers = [{ displayName: CONTROLLER_NAME, containerId: 'controller' }];
+  let etag = '1'; const mutations = [];
+  Object.assign(s.clients.containerInstancesClient, {
+    async getContainerInstance() { return { containerInstance: structuredClone(original), etag }; },
+    async getContainer() { return { container: controller }; },
+    async updateContainerInstance(r) { mutations.push('retire'); original.freeformTags = r.updateContainerInstanceDetails.freeformTags; etag = '2'; },
+    async stopContainerInstance() { mutations.push('stop'); original.lifecycleState = 'INACTIVE'; etag = '3'; },
+    async listContainerInstances() { return { containerInstanceCollection: { items: [original] } }; }
+  });
+  const body = s.body(); delete body.autoscaling; body.redeployMasterId = 'old';
+  body.containers[0].imageUrl = 'nginx:new';
+  // A different saved template must not alter the current group's settings.
+  s.planned.loadBalancer.backendPort = 9090;
+  const bad = structuredClone(body); bad.freeformTags.nginx = '7070';
+  assert.equal((await s.call(bad)).code, 400); assert.deepEqual(mutations, []);
+  const result = await s.call(body);
+  assert.equal(result.code, 202, result.data.error);
+  assert.deepEqual(mutations, []);
+  assert.equal(result.data.job.id, 'job');
+  const request = { createContainerInstanceDetails: s.rollingPlans[0].details };
+  assert.equal(request.createContainerInstanceDetails.freeformTags.ciComposeGroup, initial.data.data.freeformTags.ciComposeGroup);
+  assert.equal(request.createContainerInstanceDetails.containers[0].imageUrl, 'nginx:new');
+  assert.equal(JSON.parse(request.createContainerInstanceDetails.containers.at(-1).environmentVariables.CI_COMPOSE_AUTOSCALING).loadBalancer.backendPort, 8080);
+});
+
+test('removed Auto-scaling intent queues a controller-free standalone job; missing intent cannot remove a group', async () => {
+  const s=server();await s.call();
+  const original={...s.requests[0].createContainerInstanceDetails,id:'old',lifecycleState:'ACTIVE'};
+  const controller=original.containers.find(c=>c.displayName===CONTROLLER_NAME);
+  original.containers=[{displayName:CONTROLLER_NAME,containerId:'controller'}];
+  Object.assign(s.clients.containerInstancesClient,{
+    async getContainerInstance(){return {containerInstance:structuredClone(original),etag:'current'};},
+    async getContainer(){return {container:controller};},
+    async listContainerInstances(){return {containerInstanceCollection:{items:[original]}};}
+  });
+  const body=s.body();delete body.autoscaling;body.redeployMasterId='old';body.removeAutoscaling=true;
+  assert.equal((await s.call(body)).code,409);
+  vm.runInContext('delete scope.configuration.projectResources.autoscaling',s.context);
+  assert.equal((await s.call(body)).code,409,'empty local settings alone do not authorize removal');
+  vm.runInContext('scope.configuration.projectResources.removeAutoscaling = true',s.context);
+  const result=await s.call(body);assert.equal(result.code,202,result.data.error);
+  const plan=s.rollingPlans.at(-1);assert.equal(plan.kind,'detach');assert.equal(plan.context.adapter.settings.groupId,original.freeformTags.ciComposeGroup);
+  assert.equal(plan.details.containers.some(c=>c.displayName===CONTROLLER_NAME),false);
+  assert.equal(plan.details.freeformTags.ciComposeGroup,undefined);assert.equal(s.requests.length,1,'no inline create or delete');
+});
+
+test('generic Delete cannot remove a managed master or replica, including the retired preserve-children bypass',async()=>{
+  const s=server();let mutations=0;
+  s.clients.containerInstancesClient.deleteContainerInstance=async()=>{mutations++;};
+  for(const role of ['master','child']){
+    s.clients.containerInstancesClient.getContainerInstance=async()=>({containerInstance:{id:'member',freeformTags:{ciComposeGroup:'group',ciComposeRole:role}}});
+    let code=200,data;
+    await s.routes.get('DELETE /api/oci/container-instances/:instanceId')({params:{instanceId:'member'},query:{preserveAutoscalingChildren:'true'}},{status(c){code=c;return this;},json(v){data=v;}});
+    assert.equal(code,409);assert.match(data.error,/whole group/);
+  }
+  assert.equal(mutations,0);
 });

@@ -59,7 +59,7 @@ The application listens on `http://localhost:3000` by default; set the `PORT` en
 | GET | `/api/oci/container-instances` | `compartmentId` | Lists Container Instances from newest to oldest. |
 | GET | `/api/oci/container-instances/:instanceId` | path: `instanceId` | Retrieves complete Container Instance details. |
 | POST | `/api/oci/container-instances/validate` | JSON: `containers`, `compartmentId` (required); `tenancyId`, `logGroupId` | Validates sidecar configuration before creation. |
-| POST | `/api/oci/container-instances` | JSON: `displayName`, `compartmentId`, `shape`, `subnetId` or a primary member of `vnics[]`, and `containers[]` (required); optional `shapeConfig`, `volumes`, `containerRestartPolicy`, `freeformTags`, `logGroupId`, `tenancyId` | Creates a Container Instance. `shapeConfig` is calculated from the containers when omitted. An FSS volume with `volumeType: "OCI_FSS_FILE_SYSTEM"` requires `mountTarget.id` and `export.id`. |
+| POST | `/api/oci/container-instances` | JSON: `displayName`, `compartmentId`, `shape`, `subnetId` or a primary member of `vnics[]`, and `containers[]` (required); optional `shapeConfig`, `volumes`, `containerRestartPolicy`, `freeformTags`, `logGroupId`, `tenancyId` | Creates a Container Instance. `shapeConfig` is calculated from the containers when omitted. An FSS volume with `volumeType: "OCI_FSS_FILE_SYSTEM"` requires `mountTarget.id` and `export.id`. Optional `redeployMasterId` requires `configId` and queues a durable rolling update of master and replicas, returning 202 with `job`. It preserves the group and LB, drains/deletes/recreates each member and waits for replacement backend health. The master receives no stop or metadata-update requests; UI/job state is stored locally. Optional `autoscalingBounds` must match saved min/max/scale-out/drain settings. See [rolling update API and recovery](docs/ROLLING_UPDATES.md). |
 | DELETE | `/api/oci/container-instances/:instanceId` | path: `instanceId` | Initiates Container Instance deletion. |
 | POST | `/api/oci/container-instances/:instanceId/restart` | path: `instanceId` | Initiates a restart. |
 | POST | `/api/oci/container-instances/:instanceId/stop` | path: `instanceId` | Initiates a stop. |
@@ -101,13 +101,39 @@ The shared `projectResources.autoscaling` field holds the approved configuration
 
 | Method | Route | Input / behavior |
 | --- | --- | --- |
+| GET | `/api/autoscaling/subnets` | `configId`; lists available subnet names, OCIDs and CIDRs via OCI CLI using the saved configuration profile, region and compartment. |
 | POST | `/api/autoscaling/validate` | `configId` query; body `autoscaling`. Local validation only. |
-| POST | `/api/oci/container-instances` | With `autoscaling.enabled`, requires `configId` and settings matching saved `projectResources.autoscaling`. Injects the master-only controller. Optional `automatePolicies` bootstraps exact-master IAM after creation; failures return warnings without hiding the created master. |
+| POST | `/api/oci/container-instances` | With `autoscaling.enabled`, requires `configId` and settings matching saved `projectResources.autoscaling`. Injects the master-only controller. The retired `automatePolicies` flag is ignored; IAM is configured through Policies Setup. |
 | GET | `/api/oci/container-instances/:instanceId/autoscaling` | `configId`; reconstruct master/group status, members and LB identity from OCI. |
-| POST | `/api/oci/container-instances/:instanceId/autoscaling` | `configId`; body `action`: `pause`, `resume`, or `scaleOut`. Conditional master-tag update; scaleOut is bounded and unavailable in LB-only mode. |
-| GET | `/api/oci/container-instances/:instanceId/autoscaling/policies` | `configId`; preview generated exact-master matching rule and controller policies. |
+| POST | `/api/oci/container-instances/:instanceId/autoscaling` | `configId`; body `action`: `pause`, `resume`, `scaleOut`, `scaleDown`, or `disable`. `scaleDown` requires `confirm: true` and the previewed `targetInstanceId`. `disable` requires `confirm: true`, `mode: "balancer"` or `"group"`, and the current `planToken`. Destructive actions use the selected local profile and verify group ownership. |
+| GET | `/api/oci/container-instances/:instanceId/autoscaling/scale-down-plan` | `configId`; preview the single child selected for scale-down. No mutations. |
+| GET | `/api/oci/container-instances/:instanceId/autoscaling/disable-plan` | `configId`; preview the master, balancer and replicas and a fingerprint for the disable confirmation. Application secrets are not returned. |
+| GET | `/api/oci/container-instances/:instanceId/autoscaling/policies` | `configId`; preview generated exact-master matching rule and controller policies. Optional `audit=true` checks existence and contents of only that master's generated dynamic group and policy, without writes. |
 | POST | `/api/oci/container-instances/:instanceId/autoscaling/policies` | `configId`; body `confirm: true`. Create/reuse matching controller IAM objects using the selected caller profile in its tenancy home region. Unrelated/conflicting IAM objects are not overwritten. |
 
-All OCI-backed group operations validate master compartment and region against the selected configuration. Ordinary manual clone/restore payloads cannot contain managed group tags or a controller container. Deleting a master additionally requires `preserveAutoscalingChildren=true`; children, LB/NLB and IAM remain. Controller metadata updates use the SDK's ETag/If-Match support and do not replace the deployment.
+All OCI-backed group operations validate master compartment and region against the selected configuration. Ordinary manual clone/restore payloads cannot contain managed group tags or a controller container. Individual group-member Delete is rejected, including the retired `preserveAutoscalingChildren` bypass. Generic stop/restart reject replicas. Use the confirmed group-operation routes below; master tags remain immutable.
 
-The new lab is served at `/autoscaling-nginx.html`; its public example assets are under `/lab-assets/autoscaling-nginx/`.
+The new lab is served at `/autoscaling-php.html`; its public example assets are under `/lab-assets/autoscaling-php/`.
+
+### Rolling update progress
+
+All routes require the selected `configId`. Status contains no application templates or credentials.
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/autoscaling/rolling-updates` | Recent progress summaries for the selected configuration. |
+| GET | `/api/autoscaling/rolling-updates/:jobId` | Current phase, completion count, bounded events, failure message and non-secret group/LB view metadata for the LB modal, including during master replacement. |
+| POST | `/api/autoscaling/rolling-updates/:jobId/resume` | Resume the stored plan of a failed update. |
+
+Runtime status snapshots are stored in `.ci-compose/runtime.json` and marked `stale` when returned after a temporary OCI outage. `GET /api/oci/container-instances/:instanceId/autoscaling/configuration?configId=...` returns the non-secret deployment settings for UI recovery. Runtime groups reject legacy pause/resume and disable workflows in favor of the 2.0 group controls.
+
+### CI Compose 2.0 group controls
+
+| Method | Endpoint | Contract |
+| --- | --- | --- |
+| GET | `/api/oci/container-instances/:instanceId/autoscaling/operation-plan` | `configId`, `kind=delete` or `kind=scaleDown`; read-only target list and fingerprint. |
+| POST | `/api/oci/container-instances/:instanceId/autoscaling/operations` | `configId`; `{kind, confirm:true, planToken}`; returns 202 job. Delete removes master, all children and LB/NLB. Scale down drains/deletes excess replicas to the deployed minimum. |
+
+Master Edit → Save with `removeAutoscaling:true` requires a saved `projectResources.removeAutoscaling:true` intent and no enabled autoscaling template. It queues a standalone replacement, health check and old-group deletion. Missing settings alone do not imply removal. These jobs share the scoped progress/Resume endpoints above and survive deletion of the original master. Saved templates and external persistent storage are retained by whole-group Delete. Legacy single-child and disable routes above are compatibility APIs, absent from the UI.
+
+Operation progress is presented inside Load Balancer Details. A compact phase label beside the LB State badge identifies the operation; clicking the row opens the modal; the label hides when the job completes. The job endpoints remain available after the source master is deleted; UI progress does not require a live controller endpoint. Closing the LB modal does not cancel the job.

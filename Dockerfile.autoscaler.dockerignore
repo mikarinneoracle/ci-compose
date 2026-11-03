@@ -6,4 +6,5 @@
 !public/
 !public/js/
 !public/js/container-port-tags.js
+!public/js/autoscaling-names.js
 server/autoscaling/node_modules/

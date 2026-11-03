@@ -4,4 +4,5 @@ COPY server/autoscaling/package.json server/autoscaling/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit && npm cache clean --force
 COPY server/autoscaling ./server/autoscaling
 COPY public/js/container-port-tags.js ./public/js/container-port-tags.js
+COPY public/js/autoscaling-names.js ./public/js/autoscaling-names.js
 CMD ["node", "server/autoscaling/run.js"]

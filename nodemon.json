@@ -1,5 +1,5 @@
 {
-  "watch": ["server.js"],
+  "watch": ["server.js", "server"],
   "ext": "js,json",
   "ignore": ["node_modules", "public"],
   "delay": "1000"

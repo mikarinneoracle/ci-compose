@@ -28,6 +28,29 @@
     --border-light: #475569;      /* Lighter border */
 }
 
+dialog.autoscaling-actions-dialog {
+    --bs-modal-padding: 1rem;
+    --bs-modal-header-padding: 1rem;
+    --bs-modal-footer-gap: 0.5rem;
+    width: min(30rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 2rem);
+    padding: 0;
+    overflow: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    background: var(--bg-modal);
+    color: var(--text-primary);
+    box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.4);
+}
+
+dialog.autoscaling-actions-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+}
+
+dialog.autoscaling-enable-summary {
+    width: min(72rem, calc(100vw - 2rem));
+}
+
 body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
     background-color: var(--bg-primary);

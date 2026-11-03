@@ -307,6 +307,7 @@ function initializeContainerTooltips() {
     });
 }
 let currentModalInstanceId = null;
+let containerDetailsOpenSequence = 0;
 
 // Track previous container instance states to detect changes
 let previousInstanceStates = new Map(); // Map of instanceId -> lifecycleState
@@ -1643,6 +1644,9 @@ async function generatePoliciesDynamicGroupAndPolicies(compartmentId, ruleElemen
             `Allow dynamic-group ${dynamicGroupNameForPolicies} to manage orm-stacks in compartment ${compartmentName}`,
             `Allow dynamic-group ${dynamicGroupNameForPolicies} to manage orm-jobs in compartment ${compartmentName}`,
             `Allow dynamic-group ${dynamicGroupNameForPolicies} to manage compute-container-family in compartment ${compartmentName}`,
+            `Allow dynamic-group ${dynamicGroupNameForPolicies} to {LOAD_BALANCER_INSPECT, LOAD_BALANCER_READ, LOAD_BALANCER_CREATE, LOAD_BALANCER_UPDATE} in compartment ${compartmentName}`,
+            `Allow dynamic-group ${dynamicGroupNameForPolicies} to {NETWORK_LOAD_BALANCER_INSPECT, NETWORK_LOAD_BALANCER_READ, NETWORK_LOAD_BALANCER_CREATE, NETWORK_LOAD_BALANCER_UPDATE} in compartment ${compartmentName}`,
+            `Allow dynamic-group ${dynamicGroupNameForPolicies} to read metrics in compartment ${compartmentName}`,
             `Allow dynamic-group ${dynamicGroupNameForPolicies} to manage autonomous-database in compartment ${compartmentName}`
         ];
         
@@ -2151,6 +2155,17 @@ function containerInstanceMatchesProjectName(instance, projectName) {
     return namePattern.test(displayName);
 }
 
+function filterContainerInstancesForProject(instances, projectName) {
+    const named = instances.filter(instance => containerInstanceMatchesProjectName(instance, projectName));
+    // A replica's name need not match the master's project-name pattern. Its
+    // immutable group tag links it to the selected project's master (also retired/deleted).
+    const groups = new Set(named.filter(instance => ['master', 'retired'].includes(instance.freeformTags?.ciComposeRole))
+        .map(instance => instance.freeformTags?.ciComposeGroup).filter(Boolean));
+    return instances.filter(instance => instance.freeformTags?.ciComposeRole === 'child'
+        ? groups.has(instance.freeformTags?.ciComposeGroup)
+        : containerInstanceMatchesProjectName(instance, projectName));
+}
+
 function isDeletedContainerInstance(instance) {
     return String(instance.lifecycleState || '').toUpperCase() === 'DELETED';
 }
@@ -2179,6 +2194,7 @@ function getContainerInstancesStateScope(config) {
 async function loadContainerInstances(showSpinner = false, configOverride = null) {
     const contentDiv = document.getElementById('containerInstancesContent');
     const config = configOverride || getConfiguration();
+    void refreshRollingUpdateNotice();
     if (configOverride && !isCurrentContainerInstancesLoad(containerInstancesLoadSequence, config)) return;
     const loadId = ++containerInstancesLoadSequence;
     const canRender = () => isCurrentContainerInstancesLoad(loadId, config);
@@ -2215,14 +2231,14 @@ async function loadContainerInstances(showSpinner = false, configOverride = null
         if (!canRender()) return;
         
         if (data.success && data.data && data.data.length > 0) {
-            const matchingInstances = data.data.filter(instance =>
-                containerInstanceMatchesProjectName(instance, config.projectName)
-            );
+            const matchingInstances = filterContainerInstancesForProject(data.data, config.projectName);
+            void refreshDeploymentBalancers(matchingInstances, canRender);
             
             if (matchingInstances.length > 0) {
                 // Store the count of unique display names (including deleted) for default CI name
                 // Multiple CIs with the same name count as 1
-                const uniqueNames = new Set(matchingInstances.map(instance => instance.displayName || ''));
+                const uniqueNames = new Set(matchingInstances.filter(instance => instance.freeformTags?.ciComposeRole !== 'child')
+                    .map(instance => instance.displayName || ''));
                 containerInstancesCount = uniqueNames.size;
                 
                 // Sort by creation date (most recent first). Deleted filtering and display limit
@@ -2275,6 +2291,7 @@ async function loadContainerInstances(showSpinner = false, configOverride = null
             }
         } else {
             containerInstancesCount = 0;
+            void refreshDeploymentBalancers([], canRender);
             // Only update if content div is empty or shows error
             if (canRender() && contentDiv.innerHTML.includes('No container instances found.') === false) {
                 contentDiv.innerHTML = '<p class="text-muted">No container instances found.</p>';
@@ -2487,11 +2504,19 @@ function toggleDeletedCIs() {
 
 async function showContainerInstanceDetails(instanceId) {
     const modalElement = document.getElementById('containerInstanceModal');
-    const modal = new bootstrap.Modal(modalElement);
+    const modal = bootstrap.Modal.getInstance(modalElement) || new bootstrap.Modal(modalElement);
     const detailsDiv = document.getElementById('containerInstanceDetails');
+    const openSequence = ++containerDetailsOpenSequence;
+    const scope = getContainerInstancesStateScope(getConfiguration());
+    const canOpen = () => openSequence === containerDetailsOpenSequence && currentModalInstanceId === instanceId && scope === getContainerInstancesStateScope(getConfiguration());
     
     // Track which instance is currently being viewed
     currentModalInstanceId = instanceId;
+
+    // Populate all details, including autoscaling, before showing the modal.
+    detailsDiv.innerHTML = '<p class="text-muted">Loading container instance details...</p>';
+    await refreshContainerInstanceModal(instanceId, canOpen);
+    if (!canOpen()) return;
     
     // Clean up any existing interval when modal closes
     modalElement.addEventListener('hidden.bs.modal', function() {
@@ -2538,15 +2563,12 @@ async function showContainerInstanceDetails(instanceId) {
     }
     
     modal.show();
-    detailsDiv.innerHTML = '<p class="text-muted">Loading container instance details...</p>';
-    
-    await refreshContainerInstanceModal(instanceId);
 }
 
 // Helper function to refresh container instance modal content
-async function refreshContainerInstanceModal(instanceId) {
+async function refreshContainerInstanceModal(instanceId, canRender = () => currentModalInstanceId === instanceId) {
     // Don't refresh if we're in edit mode to prevent resetting the page
-    if (isInEditMode) {
+    if (isInEditMode || !canRender()) {
         return;
     }
     
@@ -2555,6 +2577,7 @@ async function refreshContainerInstanceModal(instanceId) {
     try {
         const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`));
         const data = await response.json();
+        if (!canRender()) return;
         
         if (data.success && data.data) {
             const instanceDetails = data.data;
@@ -2665,15 +2688,15 @@ async function refreshContainerInstanceModal(instanceId) {
             }
             
             // Double-check we're not in edit mode before refreshing (async operations might have completed after we entered edit mode)
-            if (!isInEditMode) {
-                displayContainerInstanceDetails(instanceDetails);
+            if (!isInEditMode && canRender()) {
+                await displayContainerInstanceDetails(instanceDetails);
             }
         } else {
-            detailsDiv.innerHTML = '<div class="alert alert-danger">Error loading container instance details.</div>';
+            if (canRender()) detailsDiv.innerHTML = '<div class="alert alert-danger">Error loading container instance details.</div>';
         }
     } catch (error) {
         console.error('Error fetching container instance details:', error);
-        detailsDiv.innerHTML = `<div class="alert alert-danger">Error: ${error.message}</div>`;
+        if (canRender()) detailsDiv.innerHTML = `<div class="alert alert-danger">Error: ${escapeHtml(error.message)}</div>`;
     }
 }
 
@@ -2684,7 +2707,7 @@ let isInEditMode = false;
 // Store reference to warning notification so it can be dismissed
 let warningNotificationElement = null;
 
-function displayContainerInstanceDetails(instance) {
+async function displayContainerInstanceDetails(instance) {
     // Don't rebuild the modal if we're in edit mode - this would reset all user changes
     if (isInEditMode) {
         return;
@@ -2708,14 +2731,14 @@ function displayContainerInstanceDetails(instance) {
         vnics: instance.vnics || []
     };
     
+    const isAutoscalingReplica = instance.freeformTags?.ciComposeRole === 'child';
+    const infoColumnClass = 'col-md-6 mb-4';
     let html = '<div class="row">';
-    if (instance.freeformTags?.ciComposeRole === 'master') {
-        html += `<div class="col-12 mb-4 border rounded p-3" id="autoscalingStatus" data-instance="${escapeHtmlAttribute(instance.id)}">Loading autoscaling status…</div>`;
-    } else if (instance.freeformTags?.ciComposeRole === 'child') {
-        html += '<div class="col-12 mb-3 text-muted">Autoscaling child — managed by its master. No controller runs in this replica.</div>';
+    if (instance.freeformTags?.ciComposeRole === 'child') {
+        html += '<div class="col-12 mb-3"><div class="alert alert-info mb-0">This is an auto-scaled replica. Edit the master deployment to change the application. Use Scale down to minimum in Load Balancer Details to remove excess replicas.</div></div>';
     }
     // Basic Information
-    html += '<div class="col-md-6 mb-4">';
+    html += `<div class="${infoColumnClass}"><div class="border rounded p-3 h-100">`;
     html += '<h5 class="border-bottom pb-2 mb-3">Basic Information</h5>';
     html += '<dl class="row">';
     html += `<dt class="col-sm-4">Display Name:</dt><dd class="col-sm-8"><strong>${instance.displayName || 'N/A'}</strong></dd>`;
@@ -2733,8 +2756,10 @@ function displayContainerInstanceDetails(instance) {
     
     html += '</div>';
     
+    html += '</div>';
+
     // Network Information
-    html += '<div class="col-md-6 mb-4">';
+    html += `<div class="${infoColumnClass}"><div class="border rounded p-3 h-100">`;
     html += '<h5 class="border-bottom pb-2 mb-3">Network Information</h5>';
     html += '<dl class="row">';
     if (instance.vnics && instance.vnics.length > 0) {
@@ -2808,7 +2833,9 @@ function displayContainerInstanceDetails(instance) {
     html += '</div>';
     
     html += '</div>';
-    
+
+    html += '</div>';
+
     // Parse freeformTags to extract volumes and port mappings
     const freeformTags = instance.freeformTags || {};
     let volumesList = [];
@@ -2861,6 +2888,7 @@ function displayContainerInstanceDetails(instance) {
         }
     });
     
+    html += '<div id="editAutoscalingSummary" class="alert alert-info" hidden></div>';
     // Containers Information
     html += '<div class="row">';
     html += '<div class="col-12 mb-4">';
@@ -3103,6 +3131,7 @@ function displayContainerInstanceDetails(instance) {
     const deleteDisabledAttr = canDelete ? '' : 'disabled';
     html += '<div class="row mt-4">';
     html += '<div class="col-12 text-end">';
+    if (!isAutoscalingReplica) {
     html += `<button class="btn btn-success me-2" id="detailsSaveResourceManagerBtn" onclick="saveToResourceManager('${containerInstanceId}')" style="display: inline-block;">`;
     html += '<i class="bi bi-cloud-upload"></i> Save in Resource Manager';
     html += '</button>';
@@ -3121,20 +3150,22 @@ function displayContainerInstanceDetails(instance) {
     html += `<button class="btn btn-secondary me-2" id="detailsDuplicateBtn" onclick="duplicateContainerInstance('${containerInstanceId}')" ${editDisabledAttr}>`;
     html += '<i class="bi bi-files"></i> Duplicate';
     html += '</button>';
+    }
     html += `<button class="btn btn-secondary me-2" id="detailsCloseBtn" onclick="closeDetailsModal()" style="display: inline-block;">`;
     html += 'Close';
     html += '</button>';
+    if (!isAutoscalingReplica) {
     html += `<button class="btn btn-warning me-2" id="detailsCancelBtn" onclick="exitEditMode()" style="display: none;">`;
     html += 'Cancel';
     html += '</button>';
     html += `<button class="btn btn-primary me-2" id="detailsSaveBtn" onclick="saveCIChanges('${containerInstanceId}')" style="display: none;">`;
     html += 'Save';
     html += '</button>';
+    }
     html += '</div>';
     html += '</div>';
     
     detailsDiv.innerHTML = html;
-    if (instance.freeformTags?.ciComposeRole === 'master') void loadAutoscalingStatus(instance.id);
     hydrateDetailsFileStorageExportPaths(containerInstanceId);
 }
 
@@ -3143,7 +3174,8 @@ let editingDetailsContext = null; // Store { type: 'details', instanceId: '...' 
 
 // Enter edit mode - show CRUD buttons
 function enterEditMode(instanceId) {
-    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Autoscaling replicas use a fixed deployment template. Create a new group for application updates.', 'warning');
+    if (currentEditingInstance?.freeformTags?.ciComposeRole === 'child') return showNotification('This is an auto-scaled replica. Edit the master deployment instead.', 'warning');
+    const editingMaster = Boolean(currentEditingInstance?.freeformTags?.ciComposeGroup);
     isInEditMode = true;
     
     // Clear the modal refresh interval to prevent any auto-reload during edit mode
@@ -3157,7 +3189,10 @@ function enterEditMode(instanceId) {
     }
     
     // Show warning about delete-create (5 second duration)
-    showNotification('Warning: Saving changes will delete the current container instance and create a new one with the same name.', 'warning', 5000);
+    showNotification(editingMaster
+        ? 'Saving drains and deletes the master, then creates its replacement. The group and LB are retained; replicas serve during replacement. IP addresses may change and ephemeral data will be lost.'
+        : 'Warning: Saving changes will create a replacement instance and then delete the current one. IP addresses may change and ephemeral data will be lost.', 'warning', 5000);
+    renderEditAutoscalingSummary();
     
     // Show Add buttons
     const addContainerBtn = document.getElementById('detailsAddContainerBtn');
@@ -3717,6 +3752,7 @@ function refreshDetailsContainersTable(instanceId) {
     }
     
     tbody.innerHTML = containers.map((container, idx) => {
+        if (isInEditMode && ['CIComposeAutoscaler', 'CiComposeAutoscaler'].includes(container.displayName)) return '';
         const containerName = container.displayName;
         
         // Store tooltip data in data attributes
@@ -4207,7 +4243,7 @@ function refreshDetailsFileSystemsTable(instanceId) {
 
 // Save CI changes by deleting old CI and creating new one with same name
 async function saveCIChanges(instanceId) {
-    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Create a new autoscaling group to change its deployment template.', 'warning');
+    if (currentEditingInstance?.freeformTags?.ciComposeRole === 'child') return showNotification('This is an auto-scaled replica. Edit the master deployment instead.', 'warning');
     if (!currentEditingInstance || currentEditingInstance.id !== instanceId) {
         showNotification('Error: Instance data not available', 'error');
         return;
@@ -4235,10 +4271,15 @@ async function saveCIChanges(instanceId) {
         return;
     }
     
+    const submitButton = document.getElementById('detailsSaveBtn');
+    if (submitButton?.disabled) return;
+    if (submitButton) submitButton.disabled = true;
     try {
         const config = getConfiguration();
+        const editConfigId = configurationState.id;
+        const editingMaster = Boolean(currentEditingInstance.freeformTags?.ciComposeGroup);
         // Get updated containers and volumes
-        const containers = window[`detailsContainers_${instanceId}`] || [];
+        const containers = (window[`detailsContainers_${instanceId}`] || []).filter(container => !editingMaster || !['CIComposeAutoscaler', 'CiComposeAutoscaler'].includes(container.displayName));
         const volumes = window[`detailsVolumes_${instanceId}`] || [];
         const ports = window[`detailsPorts_${instanceId}`] || [];
         const savedPortsVolumes = loadPortsAndVolumesForCINameForDetails(config.projectName || currentEditingInstance.displayName);
@@ -4449,6 +4490,17 @@ async function saveCIChanges(instanceId) {
         if (fileStorages.length > 0) {
             payload.vnics = buildVnicsWithFileStorageSubnets(subnetId, fileStorages);
         }
+
+        if (editingMaster) {
+            payload.redeployMasterId = instanceId;
+            payload.rollingUpdate = true;
+            if (configurationResources[config.projectName]?.removeAutoscaling) payload.removeAutoscaling = true;
+            const saved = configurationResources[config.projectName]?.autoscaling;
+            if (saved?.enabled) payload.autoscalingBounds = { minReplicas: saved.minReplicas || 1, maxReplicas: saved.maxReplicas,
+                scaleOutEnabled: saved.scaleOutEnabled, drainSeconds: saved.rollingUpdate?.drainSeconds || 30 };
+        }
+        const editAutoscaling = editingMaster ? null : await reviewEditedAutoscaling(payload);
+        if (editAutoscaling) payload.autoscaling = editAutoscaling;
         
         // Validate sidecar configurations before proceeding with delete
         showNotification('Validating sidecar configurations...', 'info');
@@ -4500,27 +4552,25 @@ async function saveCIChanges(instanceId) {
         }
         
         // Confirm with user that delete/create will happen (only after validation passes)
-        if (!confirm('Warning: This will delete the current container instance and create a new one with the same name. All changes will be saved. Continue?')) {
+        const autoscalingConfirmation = editAutoscaling ? ` The replacement will include the auto-scaling controller, which will create a ${editAutoscaling.loadBalancer.type.toUpperCase()}. ${editAutoscaling.scaleOutEnabled ? 'Automatic scale-out will be enabled.' : 'Only load balancing will be enabled.'} Controller permissions come from the shared dynamic group policies in Policies Setup.` : '';
+        const boundsConfirmation = payload.autoscalingBounds ? ` Minimum ${payload.autoscalingBounds.minReplicas}, maximum ${payload.autoscalingBounds.maxReplicas} instances (including master); automatic scale-out ${payload.autoscalingBounds.scaleOutEnabled ? 'ON' : 'OFF'}; drain time ${payload.autoscalingBounds.drainSeconds}s.` : ' Current group bounds are retained.';
+        const confirmation = payload.removeAutoscaling
+            ? 'This will create a standalone replacement application without the controller. After checking its readiness, CI Compose will delete the old master, all replicas and the LB/NLB. External persistent storage remains; ephemeral data will be lost. Continue?'
+            : editingMaster
+            ? 'This will update the master and replicas one at a time, preserving the LB. Each backend is drained before deletion and each replacement must become healthy before continuing. Saved minimum, maximum, automatic scale-out and drain-time settings will be applied. With automatic scale-out OFF, surplus replicas above the minimum will be deleted; otherwise replicas above the maximum will be deleted. A healthy peer is required for uninterrupted service; a single-instance group has an interruption. Connections exceeding the drain time may be interrupted. Ephemeral data will be lost. The update continues on the server if this dialog is closed. Continue?'
+            : `Warning: This will create a replacement container instance with the same name, then delete the current instance. IP addresses may change and ephemeral data will be lost.${autoscalingConfirmation} Continue?`;
+        const reviewConfigId = editConfigId;
+        if (currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) return;
+        const approved = editAutoscaling
+            ? await confirmAutoscalingEnablement(payload, editAutoscaling)
+            : confirm(editingMaster ? confirmation.replace(' Continue?', `${boundsConfirmation} Continue?`) : confirmation);
+        if (!approved || currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) {
             return;
         }
-        
-        // Step 1: Delete the old container instance
-        showNotification('Deleting old container instance...', 'info');
-        const deleteResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`), {
-            method: 'DELETE'
-        });
-        
-        const deleteData = await deleteResponse.json();
-        if (!deleteData.success) {
-            throw new Error(deleteData.error || 'Failed to delete container instance');
-        }
-        
-        // Wait a bit for deletion to process
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        
-        // Step 2: Create new container instance with same name
-        showNotification('Creating new container instance...', 'info');
-        const createResponse = await fetch(buildOCIUrl('/api/oci/container-instances'), {
+
+        // Keep the original instance if replacement creation fails.
+        showNotification(editingMaster ? 'Stopping and replacing master...' : 'Creating new container instance...', 'info');
+        const createResponse = await fetch(buildOCIUrl('/api/oci/container-instances', editingMaster || editAutoscaling ? { configId: configurationState.id } : {}), {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
@@ -4530,7 +4580,23 @@ async function saveCIChanges(instanceId) {
         
         const createData = await createResponse.json();
         
+        if (createData.job || createData.jobId) {
+            const jobId = createData.job?.id || createData.jobId;
+            exitEditMode();
+            void showRollingUpdateProgress(jobId, configurationState.id);
+            await loadContainerInstances();
+            return;
+        }
         if (createData.success) {
+            (createData.warnings || []).forEach(warning => showNotification(warning, 'warning', 10000));
+            showNotification('Replacement created. Deleting old container instance...', 'info');
+            try {
+                const deleteResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`), { method: 'DELETE' });
+                const deleteData = await deleteResponse.json();
+                if (!deleteResponse.ok || !deleteData.success) throw new Error(deleteData.error || 'Deletion failed');
+            } catch (error) {
+                throw new Error(`Replacement created (${createData.data?.id || 'see instance list'}), but the original instance could not be deleted: ${error.message}. Both may still exist; check the instance list before retrying.`);
+            }
             // Close the details modal
             const detailsModal = bootstrap.Modal.getInstance(document.getElementById('containerInstanceModal'));
             if (detailsModal) {
@@ -4550,8 +4616,10 @@ async function saveCIChanges(instanceId) {
     } catch (error) {
         console.error('Error saving CI changes:', error);
         showNotification(`Error saving changes: ${error.message}`, 'error');
-        // Exit edit mode on error too
-        exitEditMode();
+        // Retain the edited template so a failed master replacement can reuse its retry token.
+        if (!currentEditingInstance?.freeformTags?.ciComposeGroup) exitEditMode();
+    } finally {
+        if (submitButton) submitButton.disabled = false;
     }
 }
 
@@ -4686,6 +4754,8 @@ async function duplicateContainerInstance(instanceId) {
 // Exit edit mode - hide CRUD buttons
 function exitEditMode() {
     isInEditMode = false;
+    const autoscalingSummary = document.getElementById('editAutoscalingSummary');
+    if (autoscalingSummary) autoscalingSummary.hidden = true;
     
     // Dismiss warning notification if it exists
     if (warningNotificationElement) {
@@ -5514,14 +5584,16 @@ variable "region" {
 // Delete container instance
 async function deleteContainerInstance(instanceId) {
     const isMaster = currentEditingInstance?.id === instanceId && currentEditingInstance?.freeformTags?.ciComposeRole === 'master';
-    if (!confirm(isMaster ? 'Delete the autoscaling master? Scaling stops; children and the load balancer remain running.' : 'Are you sure you want to delete this container instance?')) {
+    if (isMaster) return runGroupOperation(instanceId, 'delete');
+    if (currentEditingInstance?.id === instanceId && currentEditingInstance?.freeformTags?.ciComposeRole === 'child') return showNotification('Auto-scaled replica. Manage this group through its master.', 'warning');
+    if (!confirm('Are you sure you want to delete this container instance?')) {
         return;
     }
     
     try {
         showNotification('Deleting container instance...', 'info');
         
-        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`, isMaster ? { preserveAutoscalingChildren: 'true' } : {}), {
+        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`), {
             method: 'DELETE'
         });
         
@@ -6281,7 +6353,6 @@ function saveEditedContainer() {
 }
 
 function updateContainersTable() {
-    updateAutoscalingContainerOptions();
     const tbody = document.getElementById('containersTableBody');
     
     if (containersData.length === 0) {
@@ -8633,6 +8704,11 @@ async function showCISummaryModal() {
     // Get subnet name for display
     const subnetSelect = document.getElementById('ciSubnetId');
     const subnetName = subnetSelect.options[subnetSelect.selectedIndex].text;
+
+    // Validate first so the summary includes the exact controller image that will be injected.
+    let autoscalingSummary;
+    try { autoscalingSummary = await reviewAutoscaling(); }
+    catch (error) { showNotification(error.message, 'error'); return; }
     
     // Build summary HTML
     let html = '<div class="row mb-4">';
@@ -8710,7 +8786,8 @@ async function showCISummaryModal() {
             html += additionalInfoHtml;
         }
     });
-    
+
+    html += renderAutoscalingContainerRow();
     html += '</tbody></table></div>';
     html += '</div>';
     html += '</div>';
@@ -8774,8 +8851,7 @@ async function showCISummaryModal() {
         html += '</div>';
     }
     
-    try { html += await reviewAutoscaling(); }
-    catch (error) { showNotification(error.message, 'error'); return; }
+    html += autoscalingSummary;
     document.getElementById('ciSummaryContent').innerHTML = html;
     
     // Show summary modal

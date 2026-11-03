@@ -1,0 +1,291 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { GROUP_TAG, ROLE_TAG, OP_TAG, CONTROL_TAG, ENDPOINT_TAG, childFromMaster, nextName, sanitizeCreateSecurityContexts, prepareMaster, isController } = require('./model');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const { operationToken } = require('./runtime-state');
+const { executeOperation } = require('./group-operations');
+function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
+const live = instance => !['DELETED', 'DELETING'].includes(instance.lifecycleState);
+
+// Payloads can contain application environment variables. They stay in private local files,
+// never in OCI tags, status responses or logs. Checkpoints precede destructive actions.
+class RollingJobs {
+  constructor({ directory = path.join(__dirname, '../../.ci-compose/rolling-updates'), createContext, clock = Date.now, delay = sleep, schedule = setImmediate }) {
+    Object.assign(this, { directory, createContext, clock, delay, schedule });
+    this.jobs = new Map(); this.running = new Set();
+    if (fs.existsSync(directory)) for (const filename of fs.readdirSync(directory).filter(name => /^[a-f0-9-]{36}\.json$/.test(name))) {
+      const job = JSON.parse(fs.readFileSync(path.join(directory, filename), 'utf8'));
+      if (![1, 2].includes(job.version) || `${job.id}.json` !== filename) throw new Error('Invalid rolling update checkpoint');
+      this.jobs.set(job.id, job);
+      if (job.version === 1 && job.status !== 'complete') {
+        job.status = 'failed'; job.error = 'Legacy rolling update checkpoint requires reconciliation before using the no-metadata update engine.'; this.persist(job);
+      } else if (job.status === 'running') schedule(() => this.run(job.id));
+    }
+  }
+  persist(job) {
+    job.updatedAt = this.clock();
+    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    const file = path.join(this.directory, `${job.id}.json`), temporary = `${file}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(job), { mode: 0o600 }); fs.renameSync(temporary, file);
+    this.jobs.set(job.id, job);
+  }
+  public(job) {
+    return { id: job.id, kind: job.kind || 'rolling', status: job.status, phase: job.phase, message: job.message, error: job.error || null,
+      sourceMasterId: job.sourceMasterId, replacementId: job.replacementId || null,
+      groupId: job.plan.settings.groupId, deploymentName: job.deploymentName || job.plan.master?.displayName || job.sourceMasterId,
+      settings: { loadBalancer: job.plan.settings.loadBalancer, health: job.plan.settings.health },
+      completed: job.completed || 0, total: job.total || 1, current: job.current || null,
+      target: job.target,
+      createdAt: job.createdAt, updatedAt: job.updatedAt, events: job.events || [] };
+  }
+  get(id, configId) {
+    const job = this.jobs.get(id);
+    if (!job || job.configId !== configId) { const error = new Error('Rolling update not found in the selected configuration'); error.statusCode = 404; throw error; }
+    return this.public(job);
+  }
+  list(configId) { return [...this.jobs.values()].filter(job => job.configId === configId).sort((a, b) => Number(a.status === 'complete') - Number(b.status === 'complete') || b.createdAt - a.createdAt).slice(0, 20).map(job => this.public(job)); }
+  forGroup(groupId) {
+    const job = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && job.status !== 'complete');
+    return job ? this.public(job) : null;
+  }
+  assertIdle(configId, groupId) {
+    const found = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && job.status !== 'complete');
+    if (found) { const error = new Error('A rolling update owns this group. Open its progress dialog and resume it if needed.'); error.statusCode = 409; error.jobId = found.id; throw error; }
+  }
+  start(plan, { configId, requestConfig }) {
+    this.assertIdle(configId, plan.settings.groupId);
+    const { client, ...serializable } = plan;
+    const id = randomUUID();
+    const app = structuredClone(serializable.details);
+    app.containers = app.containers.filter(container => !isController(container));
+    serializable.settings = { ...serializable.settings, stateMode: 'runtime', revisionId: id };
+    serializable.details = prepareMaster(app, serializable.settings, { groupId: serializable.settings.groupId,
+      region: serializable.settings.region, stateMode: 'runtime', revisionId: id });
+    serializable.details.freeformTags[OP_TAG] = serializable.operation.t;
+    serializable.details.containers.forEach(container => { container.freeformTags = { ...serializable.details.freeformTags }; });
+    const job = { version: 2, id, configId, requestConfig, plan: serializable, sourceMasterId: plan.master.id,
+      deploymentName: plan.master.displayName,
+      sourceRevision: plan.settings.revisionId, sourceStateMode: plan.settings.stateMode,
+      status: 'running', phase: 'preflight', message: 'Checking group and backend health', createdAt: this.clock(), completed: 0, total: 1, events: [] };
+    this.persist(job); this.schedule(() => this.run(id)); return this.public(job);
+  }
+  startOperation(context, kind, summary, details) {
+    this.assertIdle(context.configuration.id, context.settings.groupId);
+    const id = randomUUID();
+    if (details) {
+      details = structuredClone(details);
+      details.freeformTags = { ...details.freeformTags, [OP_TAG]: id };
+      details.containers.forEach(c => { c.freeformTags = { ...details.freeformTags }; });
+    }
+    const job = { version: 2, id, kind, configId: context.configuration.id, requestConfig: context.requestConfig,
+      deploymentName: context.master.displayName,
+      plan: { settings: context.settings, details }, sourceMasterId: context.master.id,
+      targets: summary.children, balancerId: summary.balancer?.id || null,
+      target: kind === 'scaleDown' ? context.settings.minReplicas : kind === 'detach' ? 1 : 0,
+      status: 'running', phase: 'preflight', message: kind === 'delete' ? 'Deleting the deployment group' : kind === 'detach' ? 'Replacing the group with a standalone application' : 'Scaling down to the deployed minimum',
+      createdAt: this.clock(), completed: 0, total: summary.children.length + (kind === 'scaleDown' ? 0 : 2), events: [] };
+    this.persist(job); this.schedule(() => this.run(id)); return this.public(job);
+  }
+  retry(id, configId) {
+    const job = this.jobs.get(id); this.get(id, configId);
+    if (job.status !== 'failed') conflict('Only a failed rolling update can be resumed');
+    if (job.version !== 2) conflict('Finish reconciling the legacy rolling update before starting a new update');
+    // A definitive service rejection may be repaired. Never change a create token
+    // for an ambiguous response or before checking for an already created instance.
+    if (/\b404\b.*not whitelisted to use seLinuxOptions parameter/i.test(job.error || '')) job.repairSecurityDefaults = true;
+    job.status = 'running'; delete job.error; this.persist(job); this.schedule(() => this.run(id)); return this.public(job);
+  }
+  progress(job, phase, message, current) {
+    job.phase = phase; job.message = message; job.current = current || null;
+    job.events = [...job.events, { at: this.clock(), message }].slice(-40); this.persist(job);
+  }
+  async wait(job, message, check) {
+    const deadline = this.clock() + job.plan.settings.startupTimeoutSeconds * 1000;
+    do { const value = await check(); if (value) return value; await this.delay(3000); } while (this.clock() < deadline);
+    throw new Error(`${message} timed out. Later replicas were left unchanged. Resume after correcting the problem.`);
+  }
+  owned(job, instance, roles) {
+    if (instance.compartmentId !== job.plan.settings.compartmentId || instance.freeformTags?.[GROUP_TAG] !== job.plan.settings.groupId || !roles.includes(instance.freeformTags?.[ROLE_TAG])) conflict('Instance ownership changed; rolling update stopped');
+    return instance;
+  }
+  async run(id) {
+    if (this.running.has(id) || this.jobs.get(id)?.status !== 'running') return;
+    this.running.add(id); const job = this.jobs.get(id);
+    try { const context = await this.createContext(job); await (job.kind ? executeOperation(this, job, context) : this.execute(job, context)); }
+    catch (error) {
+      job.status = 'failed'; job.error = error.statusCode ? `OCI or validation error ${error.statusCode}: ${error.message}` : error.message;
+      job.error = job.error.slice(0, 1500); job.message = job.kind ? 'Operation stopped. Review the error, then Resume the same operation.' : 'Update stopped. Correct the problem, then Resume. Later replicas remain unchanged.';
+      this.persist(job);
+    } finally { this.running.delete(id); }
+  }
+  async execute(job, { adapter, client }) {
+    const settings = job.plan.settings;
+    const tagged = async id => {
+      try { return (await adapter.getTaggedInstance(id)).instance; }
+      catch (error) { if (error.statusCode === 404) return null; throw error; }
+    };
+    const group = async () => (await adapter.listInstances()).filter(i => i.freeformTags?.[GROUP_TAG] === settings.groupId && live(i));
+    const endpoint = async instance => instance.freeformTags?.[ENDPOINT_TAG] || await adapter.privateIp(await adapter.getInstance(instance.id));
+    const serving = async excluded => {
+      const members = await group(); let count = 0;
+      for (const member of members.filter(i => i.id !== excluded && ['master', 'child'].includes(i.freeformTags[ROLE_TAG]) && ['ACTIVE', 'UPDATING'].includes(i.lifecycleState))) {
+        this.owned(job, member, ['master', 'child']);
+        const ip = await endpoint(member);
+        if (ip && await adapter.backendStatus(job.balancerId, ip) === 'OK') count++;
+      }
+      return count;
+    };
+    const healthy = async id => this.wait(job, 'Replacement readiness / backend health', async () => {
+      const instance = await tagged(id); if (!instance) return false;
+      this.owned(job, instance, ['master', 'child']);
+      if (['FAILED', 'DELETED', 'DELETING', 'INACTIVE'].includes(instance.lifecycleState)) throw new Error('Replacement is not running; inspect its container logs before resuming');
+      if (instance.lifecycleState !== 'ACTIVE') return false;
+      const ip = await endpoint(instance); if (!ip) return false;
+      return await adapter.register(job.balancerId, ip) ? instance : false;
+    });
+    const drain = async (id, step, requirePeer = true) => {
+      if (requirePeer && !await serving(id)) conflict('No other healthy backend is available. No further instance was stopped or deleted');
+      const instance = await tagged(id); if (!instance || !live(instance)) return;
+      this.owned(job, instance, ['master', 'retired', 'child']);
+      const ip = await endpoint(instance); if (!ip) return;
+      this.progress(job, 'draining', `Draining ${step.name}`, step.name);
+      await adapter.drainBackend(job.balancerId, ip);
+      await this.wait(job, 'Backend drain configuration', async () => ['DRAINING', 'NOT_REGISTERED'].includes(await adapter.backendStatus(job.balancerId, ip)));
+      // Restarting this grace period after a server restart is safe; it never shortens it.
+      const until = this.clock() + settings.rollingUpdate.drainSeconds * 1000;
+      while (this.clock() < until) await this.delay(Math.min(3000, until - this.clock()));
+      if (requirePeer && !await serving(id)) conflict('The remaining backend became unhealthy during drain; deletion was stopped');
+      await adapter.deregister(job.balancerId, ip);
+      await this.wait(job, 'Backend removal', async () => await adapter.backendStatus(job.balancerId, ip) === 'NOT_REGISTERED');
+    };
+    const deleted = async (id, role) => {
+      await adapter.deleteGroupInstance(id, role);
+      await this.wait(job, 'Instance deletion', async () => { const instance = await tagged(id); return !instance || instance.lifecycleState === 'DELETED'; });
+    };
+    const createChild = async step => {
+      const matches = (await adapter.listInstances()).filter(i => i.freeformTags?.[GROUP_TAG] === settings.groupId && i.freeformTags?.[OP_TAG] === step.token);
+      if (matches.length > 1) conflict('Multiple replicas share a replacement token; reconcile them before resuming');
+      if (matches.length) {
+        this.owned(job, matches[0], ['child']);
+        if (!live(matches[0]) || matches[0].lifecycleState === 'FAILED') conflict('The previous replacement is unavailable; inspect it before resuming');
+        return matches[0].id;
+      }
+      if (job.repairSecurityDefaults) {
+        const sanitized = sanitizeCreateSecurityContexts(step.details);
+        if (JSON.stringify(sanitized) !== JSON.stringify(step.details)) {
+          step.token = randomUUID();
+          sanitized.freeformTags[OP_TAG] = step.token;
+          sanitized.containers.forEach(container => { container.freeformTags[OP_TAG] = step.token; });
+          step.details = sanitized;
+          this.persist(job); // Persist the repaired body and its new retry token before creation.
+        }
+      }
+      return (await adapter.createChild(step.details, step.token)).id;
+    };
+    const childStep = async (step, templateId, count = true) => {
+      if (step.done) return;
+      if (!step.details) {
+        const template = await adapter.replacementTemplate({ id: templateId });
+        step.details = childFromMaster(template.master, template.containers, step.token, step.name);
+        this.persist(job);
+      }
+      if (!step.removed && step.oldId) {
+        await drain(step.oldId, step);
+        this.progress(job, 'deleting', `Deleting ${step.name}`, step.name);
+        await deleted(step.oldId, 'child'); step.removed = true; this.persist(job);
+      }
+      if (!step.newId) {
+        this.progress(job, 'creating', `Creating ${step.name}`, step.name);
+        step.newId = await createChild(step); this.persist(job);
+      }
+      this.progress(job, 'health', `Waiting for backend health: ${step.name}`, step.name);
+      await healthy(step.newId); step.done = true; if (count) job.completed++; this.persist(job);
+    };
+    if (!job.preflightDone) {
+      const members = (await adapter.listInstances()).filter(i => i.freeformTags?.[GROUP_TAG] === settings.groupId && i.lifecycleState !== 'DELETED');
+      if (members.some(i => !['master', 'child'].includes(i.freeformTags?.[ROLE_TAG]))) conflict('Another group operation is pending');
+      if (members.filter(i => i.freeformTags[ROLE_TAG] === 'master').length !== 1 || !members.some(i => i.id === job.sourceMasterId)) conflict('Group membership changed before rolling update');
+      members.forEach(i => this.owned(job, i, ['master', 'child']));
+      const balancer = settings.loadBalancer.id ? await adapter.getBalancer(settings.loadBalancer.id) : await adapter.findBalancer();
+      if (!balancer || balancer.lifecycleState !== 'ACTIVE' || balancer.compartmentId !== settings.compartmentId || balancer.freeformTags?.[GROUP_TAG] !== settings.groupId) conflict('An active owned LB/NLB is required before editing the group');
+      job.balancerId = balancer.id; adapter.validateBalancer(balancer);
+      const children = members.filter(i => i.freeformTags[ROLE_TAG] === 'child').sort((a, b) => a.displayName.localeCompare(b.displayName));
+      if (children.some(i => i.lifecycleState !== 'ACTIVE')) conflict('Wait for all replicas to be active before rolling update');
+      if (children.length && !await serving(job.sourceMasterId)) conflict('At least one healthy replica is required before replacing the master');
+      const target = settings.scaleOutEnabled ? Math.min(settings.maxReplicas, Math.max(settings.minReplicas, members.length)) : settings.minReplicas;
+      job.target = target;
+      // Save the complete ordered plan before the first cloud write.
+      job.steps = children.map((child, index) => ({ oldId: child.id, name: child.displayName, token: randomUUID(), removeOnly: index >= target - 1 }));
+      if (!children.length && target > 1) {
+        job.bootstrap = { name: nextName(job.plan.master.displayName, await adapter.listInstances()), token: randomUUID() };
+        if (job.sourceStateMode === 'runtime') job.bootstrap.token = operationToken({ groupId: settings.groupId, revisionId: job.sourceRevision }, 'child', Number(job.bootstrap.name.match(/(\d+)$/)[1]));
+        // The bootstrap is created from the old application first, then updated below.
+        job.steps.push({ name: job.bootstrap.name, token: randomUUID(), bootstrap: true });
+      }
+      const plannedChildren = job.steps.filter(step => !step.removeOnly).length;
+      const names = [...await adapter.listInstances(), ...job.steps.map(step => ({ displayName: step.name }))];
+      for (let n = plannedChildren; n < target - 1; n++) {
+        const name = nextName(job.plan.master.displayName, names); names.push({ displayName: name });
+        job.steps.push({ name, token: randomUUID() });
+      }
+      const controller = job.plan.details.containers.find(isController);
+      const input = JSON.parse(controller.environmentVariables.CI_COMPOSE_AUTOSCALING);
+      input.rolloutBarrier = { revision: job.id, count: job.target };
+      controller.environmentVariables.CI_COMPOSE_AUTOSCALING = JSON.stringify(input);
+      job.total = 1 + job.steps.length; job.preflightDone = true; this.persist(job);
+    }
+    if (job.bootstrap && !job.bootstrap.done) {
+      this.progress(job, 'bootstrap', 'Creating a healthy peer before master replacement', job.bootstrap.name);
+      await childStep(job.bootstrap, job.sourceMasterId, false);
+    }
+    if (job.bootstrap?.done && !job.steps.find(step => step.bootstrap).oldId) {
+      job.steps.find(step => step.bootstrap).oldId = job.bootstrap.newId; this.persist(job);
+    }
+    if (!job.originalDeleted) {
+      this.progress(job, 'master', 'Draining and deleting old master; replicas continue serving', job.plan.master.displayName);
+      await drain(job.sourceMasterId, { name: job.plan.master.displayName }, job.target > 1 || job.steps.some(step => step.oldId));
+      await deleted(job.sourceMasterId, 'master');
+      job.originalDeleted = true; this.persist(job);
+    }
+    if (!job.replacementId) {
+      this.progress(job, 'master', 'Creating replacement master', job.plan.master.displayName);
+      const matches = (await adapter.listInstances()).filter(instance => instance.freeformTags?.[GROUP_TAG] === settings.groupId && instance.freeformTags?.[OP_TAG] === job.plan.operation.t);
+      if (matches.length > 1) conflict('Multiple master replacements share an operation token');
+      if (matches.length) {
+        this.owned(job, matches[0], ['master']);
+        if (['DELETING', 'DELETED', 'FAILED'].includes(matches[0].lifecycleState)) conflict('Master replacement is unavailable; inspect it before resuming');
+        job.replacementId = matches[0].id;
+      } else job.replacementId = (await adapter.createChild(job.plan.details, job.plan.operation.t)).id;
+      this.persist(job);
+    }
+    this.progress(job, 'health', 'Waiting for master backend health', job.plan.master.displayName);
+    await healthy(job.replacementId);
+    job.completed = Math.max(job.completed, 1); this.persist(job);
+    for (const step of job.steps) {
+      if (step.done) continue;
+      if (step.removeOnly) {
+        await drain(step.oldId, step); this.progress(job, 'deleting', `Removing surplus replica ${step.name}`, step.name);
+        await deleted(step.oldId, 'child'); step.done = true; job.completed++; this.persist(job);
+      } else await childStep(step, job.replacementId);
+    }
+    this.progress(job, 'finishing', 'Verifying group health; controller resumes from resource state');
+    if (!job.finalVerified) {
+      const members = (await group()).filter(i => ['master', 'child'].includes(i.freeformTags[ROLE_TAG]));
+      if (members.length !== job.target || await serving(null) !== job.target) conflict('Final group count or backend health does not match the update plan');
+      job.finalVerified = true; this.persist(job);
+    }
+    if (!job.revisionSealed) {
+      await adapter.sealRevision(job.balancerId, job.id);
+      job.revisionSealed = true; this.persist(job);
+    }
+    job.status = 'complete'; job.completed = job.total; job.message = 'Rolling update complete. All planned backends are healthy.';
+    job.phase = 'complete'; job.current = null;
+    // Erase application payloads after success; retain only safe progress metadata.
+    job.plan.details = null; job.plan.master = null;
+    job.steps.forEach(step => { delete step.details; }); if (job.bootstrap) delete job.bootstrap.details;
+    this.persist(job);
+  }
+}
+module.exports = { RollingJobs };

@@ -1,11 +1,13 @@
 'use strict';
 const { randomUUID, createHash } = require('node:crypto');
 const { GROUP_TAG, ROLE_TAG, OP_TAG, ENDPOINT_TAG, childFromMaster, nextName } = require('./model');
+const { operationToken } = require('./runtime-state');
 
 class Controller {
-  constructor({ settings, adapter, store, clock = () => Date.now(), logger = console }) {
-    Object.assign(this, { settings, adapter, store, clock, logger });
+  constructor({ settings, adapter, store, clock = () => Date.now(), logger = console, random = Math.random }) {
+    Object.assign(this, { settings, adapter, store, clock, logger, random });
     this.running = false;
+    this.retryAt = 0; this.failures = 0;
   }
   record(state, now, type, detail) {
     state.events.push({ at: now, type, detail });
@@ -13,10 +15,17 @@ class Controller {
     this.logger.info?.(JSON.stringify({ groupId: state.groupId, at: now, type, detail }));
   }
   async tick() {
-    if (this.running) return;
+    if (this.running || this.clock() < this.retryAt) return;
     this.running = true;
-    try { await this.reconcile(); }
-    catch (error) { this.logger.error(`Autoscaler reconciliation failed (${error.statusCode || error.code || 'error'}); retrying on the next tick`); }
+    try { await this.reconcile(); this.failures = 0; this.retryAt = 0; this.store.clearError?.(); }
+    catch (error) {
+      const code = error.statusCode || error.code || 'error';
+      const delay = Math.round(Math.min(300000, (code === 429 ? 30000 : 10000) * 2 ** Math.min(this.failures++, 5)) * (1 + this.random() * 0.2));
+      this.retryAt = this.clock() + delay;
+      this.store.noteError?.(code, this.retryAt);
+      this.logger.error({ type: 'RECONCILE_ERROR', code, retryAt: new Date(this.retryAt).toISOString(), retryInMs: delay,
+        message: code === 412 ? 'Master metadata changed; waiting before reading fresh state' : code === 429 ? 'OCI rate limit; backing off before retrying' : 'Autoscaler reconciliation failed; backing off before retrying' });
+    }
     finally { this.running = false; }
   }
   async reconcile() {
@@ -26,6 +35,7 @@ class Controller {
     const save = async (fence = false) => { snapshot = await this.store.save(snapshot, { fence }); };
     const now = this.clock();
     const { settings: config, adapter } = this;
+    if (state.disabled) return;
     // Pausing is persisted remotely; no new OCI operations occur while paused.
     if (state.paused) { state.status = 'PAUSED'; await save(); return; }
     const all = await adapter.listInstances();
@@ -48,28 +58,47 @@ class Controller {
         if (found) { state.loadBalancerId = found.id; delete state.lbOperation; }
         else {
           if (!state.lbOperation) {
-            state.lbOperation = { token: randomUUID(), startedAt: now };
-            this.record(state, now, 'LB_CREATE', 'Creating the group load balancer');
+            state.lbOperation = { token: config.stateMode === 'runtime' ? operationToken(config, 'lb') : randomUUID(), startedAt: now };
           }
           if (now - state.lbOperation.startedAt > config.startupTimeoutSeconds * 1000) {
             state.status = 'LB_CREATE_BLOCKED'; await save(); return;
           }
+          state.status = config.stateMode === 'runtime' ? 'REQUESTING_LB' : 'WAITING_FOR_METADATA';
           await save(true); // Persist the retry token before the request, including ambiguous failures.
+          this.record(state, this.clock(), 'LB_CREATE', 'Requesting creation of the group load balancer');
           state.loadBalancerId = await adapter.createBalancer(state.lbOperation.token) || null;
           state.status = 'LB_STARTING'; await save(); return;
         }
       }
     }
-    const balancer = await adapter.getBalancer(state.loadBalancerId);
+    let balancer;
+    try { balancer = await adapter.getBalancer(state.loadBalancerId); }
+    catch (error) {
+      if (!config.loadBalancer.create || error.statusCode !== 404) throw error;
+      delete state.loadBalancerId;
+      state.status = 'LB_DISCOVERY'; await save(); return;
+    }
     if (balancer.compartmentId !== config.compartmentId) throw new Error('Load balancer is outside the selected compartment');
     delete state.lbOperation;
     state.loadBalancerAddress = (balancer.ipAddresses || []).map(ip => ip.ipAddress).filter(Boolean).join(', ');
     if (balancer.lifecycleState !== 'ACTIVE') { state.status = 'LB_STARTING'; await save(); return; }
+    if (config.stateMode === 'runtime' && balancer.backendSets?.[config.loadBalancer.backendSetName]) {
+      const ip = await adapter.privateIp(await adapter.getInstance(masterSummary.id));
+      if (ip && await adapter.backendStatus(state.loadBalancerId, ip) === 'DRAINING') {
+        state.status = 'DRAINING_FOR_UPDATE'; return;
+      }
+    }
+    if (config.loadBalancer.create) {
+      await save(true);
+      if (!await adapter.reconcileBalancer(balancer)) { state.status = 'LB_UPDATING'; await save(); return; }
+    }
     adapter.validateBalancer(balancer);
     // Remove only endpoints proven to belong to deleted members of this group.
-    const liveEndpoints = new Set(members.map(i => i.freeformTags?.[ENDPOINT_TAG]).filter(Boolean));
+    const liveEndpoints = new Set(config.stateMode === 'runtime'
+      ? (await Promise.all(members.filter(i => ['ACTIVE','UPDATING'].includes(i.lifecycleState)).map(async member => adapter.privateIp(await adapter.getInstance(member.id))))).filter(Boolean)
+      : members.map(i => i.freeformTags?.[ENDPOINT_TAG]).filter(Boolean));
     for (const deleted of all.filter(i => i.freeformTags?.[GROUP_TAG] === config.groupId && i.lifecycleState === 'DELETED')) {
-      const ip = deleted.freeformTags[ENDPOINT_TAG];
+      const ip = deleted.freeformTags[ENDPOINT_TAG] || state.members[deleted.id]?.ip;
       if (ip && !liveEndpoints.has(ip)) { await save(true); await adapter.deregister(state.loadBalancerId, ip); }
     }
     // Do not modify the configuration or unrelated backends of an existing backend set.
@@ -87,16 +116,15 @@ class Controller {
       record.ip = ip;
       const health = await adapter.probe(ip, config.health.path, true);
       if (!health.ok) { record.status = 'NOT_READY'; continue; }
-      // Renew the CAS lease before each mutating call; a competing controller cannot register or create concurrently.
+      // Recheck the snapshot before a mutation; unchanged metadata is never rewritten.
       if (summary.id === state.masterId) state.masterEndpoint = ip;
       await save(true);
-      if (summary.id !== state.masterId && !await adapter.claimEndpoint(summary.id, ip)) { record.status = 'WAITING_FOR_METADATA'; continue; }
+      if (config.stateMode !== 'runtime' && summary.id !== state.masterId && !await adapter.claimEndpoint(summary.id, ip)) { record.status = 'WAITING_FOR_METADATA'; continue; }
       const healthy = await adapter.register(state.loadBalancerId, ip);
       record.status = healthy ? 'SERVING' : 'WAITING_FOR_LB_HEALTH';
       if (healthy) ready.push(record);
     }
     state.ready = ready.length;
-    if (!config.scaleOutEnabled) { state.status = 'LOAD_BALANCING_ONLY'; await save(); return; }
     if (state.pending) {
       const child = members.find(i => i.freeformTags?.[OP_TAG] === state.pending.token);
       if (child) {
@@ -125,6 +153,7 @@ class Controller {
     if (state.total < state.desired) {
       await this.beginCreate(snapshot, save, masterSummary, all); return;
     }
+    if (!config.scaleOutEnabled) { state.status = 'LOAD_BALANCING_ONLY'; await save(); return; }
     if (!ready.length || now - state.lastScaleAt < config.cooldownSeconds * 1000) {
       state.status = !ready.length ? 'NO_HEALTHY_BACKENDS' : 'COOLDOWN';
       state.signal = { windows: 0, samples: [] }; await save(); return;
@@ -169,7 +198,8 @@ class Controller {
   async beginCreate(snapshot, save, master, all) {
     const state = snapshot.data;
     const name = nextName(master.displayName, all);
-    state.pending = { token: randomUUID(), number: Number(name.match(/(\d+)$/)[1]), startedAt: this.clock() };
+    const number = Number(name.match(/(\d+)$/)[1]);
+    state.pending = { token: this.settings.stateMode === 'runtime' ? operationToken(this.settings, 'child', number) : randomUUID(), number, startedAt: this.clock() };
     state.signal = { windows: 0, samples: [] };
     state.status = 'CREATING_REPLICA';
     await save();
@@ -177,9 +207,10 @@ class Controller {
   }
   async createPending(snapshot, save, masterSummary) {
     const state = snapshot.data;
-    const master = await this.adapter.getInstance(masterSummary.id);
-    const containers = await this.adapter.containers(master);
-    const name = `${master.displayName.replace(/\s+\d+$/, '')} ${state.pending.number}`;
+    const template = this.settings.stateMode === 'runtime' && this.adapter.replacementTemplate ? await this.adapter.replacementTemplate(masterSummary) : null;
+    const master = template?.master || await this.adapter.getInstance(masterSummary.id);
+    const containers = template?.containers || await this.adapter.containers(master);
+    const name = `${master.displayName} auto-scaled ${state.pending.number}`;
     const details = childFromMaster(master, containers, state.pending.token, name);
     const hash = createHash('sha256').update(JSON.stringify(details)).digest('hex');
     if (state.pending.hash && state.pending.hash !== hash) throw new Error('Master template changed during a pending create; manual reconciliation required');

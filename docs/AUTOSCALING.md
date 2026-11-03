@@ -1,11 +1,11 @@
 # Master controller: load balancing and upward autoscaling
 
-This feature runs a dedicated `CiComposeAutoscaler` container in the **master Container Instance**. The master also serves application traffic. Children contain the application and its ordinary sidecars, never the controller. OCI resources and tags are the source of truth; there is no Object Storage state dependency and the local CI Compose server is not required after deployment.
+This feature runs a dedicated `CIComposeAutoscaler` container in the **master Container Instance**. The master also serves application traffic. Children contain the application and its ordinary sidecars, never the controller. OCI resources and tags are the source of truth; there is no Object Storage state dependency and the local CI Compose server is not required after deployment.
 
-Two modes are available in the main page's **Load Balancing & Autoscaling** configuration card:
+Two modes are available in the main page's **Auto-scaling** configuration card:
 
-- **Load balancing only**: create a new OCI LB/NLB or use an existing one, register the master after readiness, and maintain the backend. No child creation, latency queries or scale-out actions.
-- **Automatic scale-out**: the same load balancing plus a configurable minimum/maximum and response-time policy. One child is created at a time. No automatic scale-down or Container Instance deletion is implemented.
+- **Load balancing only**: create the deployment’s own OCI LB/NLB, register the master after readiness, and maintain the backend. No child creation, latency queries or scale-out actions.
+- **Automatic scale-out**: the same load balancing plus a configurable maximum and response-time policy. One child is created at a time. Scale-down is manual and explicitly confirmed; the runtime controller never deletes Container Instances.
 
 ```mermaid
 flowchart LR
@@ -21,25 +21,37 @@ flowchart LR
 ## Configuration and deployment
 
 1. Save/select a shared configuration with the target region and compartment. Configure the application's port, volumes and optional FSS normally.
-2. Open the main page's **Load Balancing & Autoscaling → Configure** box. Enable load balancing. Enter the application container name and its configured backend port. The name must match the container in the deployment; spaces are supported.
-3. Choose OCI LB or NLB, and either an existing OCID/backend set or a new balancer name, listener, visibility and existing subnet OCIDs. Existing listeners/backend sets are reused without changing their configuration. Use a dedicated backend set for the group.
-4. Enter the controller image `mikarinneoracle/ci-sidecar-autoscaler:0.1.0`. The single version tag contains amd64 and arm64 variants. The controller is injected automatically; do not add it from the ordinary sidecar gallery or copy it manually.
-5. Configure an HTTP readiness endpoint, its port, expected status and timeout. For TCP/UDP applications this is a separate application readiness endpoint. HTTP probes require HTTP-accessible backends; externally terminated HTTPS is supported by reusing an existing LB HTTP listener with SSL configuration. New HTTPS listener/certificate creation and HTTPS-encrypted backend probes are not implemented.
-6. Optionally enable automatic scale-out and select its signal and bounds. Counts include the master. With scale-out disabled the normalized bounds are 1/1.
-7. Optionally enable automatic master-specific controller IAM setup. The selected local OCI profile performs IAM bootstrap after master creation; the controller itself has no IAM administration permissions. Review the full deployment summary and create the master.
-8. Wait for IAM propagation, LB provisioning and readiness. Open master details for status, the LB OCID, pause/resume, manual Add replica, and controller IAM preview/setup. Main-page settings are a template for **new masters**; they do not silently change a running group's approved policy.
+2. Open the main page's **Auto-scaling → + Add** box. Enable auto-scaling using OCI Load Balancer. Select the backend port from the configuration’s ports; no application container name is required. The port must be assigned to a container in the deployment.
+3. Choose OCI LB or NLB, its name, listener, visibility and one existing subnet. The backend set name is derived from the shared configuration name, converted to allowed characters and limited to 32 characters. The subnet list is fetched with OCI CLI using the selected shared configuration’s profile, region and compartment; the saved LB subnet or configuration default subnet is selected when available. OCI CLI must be installed on the server. The controller discovers its own balancer using `ciComposeGroup`, creates it if missing, and reconciles the group’s backend set, readiness policy and listener. New configurations cannot adopt an arbitrary existing LB/NLB OCID. Each new master deployment receives a new group UUID.
+4. Enter the controller image `mikarinneoracle/ci-sidecar-autoscaler:0.1.1`. The single version tag contains amd64 and arm64 variants. The controller is injected automatically; do not add it from the ordinary sidecar gallery or copy it manually.
+5. Configure an HTTP readiness endpoint, select its port from the configuration’s ports, expected status and timeout. For TCP/UDP applications this is a separate application readiness endpoint. HTTP probes require HTTP-accessible backends; HTTPS listener/certificate management and HTTPS-encrypted backend probes are not implemented.
+6. Optionally enable automatic scale-out and select its signal and maximum replica count. Configure minimum and maximum instances, including the master. The controller creates the minimum immediately. With automatic scale-out disabled, the group starts at its minimum and does not grow based on load. Set minimum 2 or more for updates with a serving peer. Configure the rolling update drain time (default 30 seconds).
+7. Configure the shared dynamic group and its policies through **Policies Setup** before deployment, then save the configuration. Deployment does not create master-specific IAM resources. For an existing deployment without a controller, open its details and use **Edit → Save**: review the notice and confirmation to create a replacement master with the controller, then delete the original instance. IP addresses may change and ephemeral data is lost. If replacement creation fails, the original is retained. This does not wait for LB readiness or IAM propagation before removing the original. For a new deployment, review the full deployment summary and create the master through **Create**. For an existing master, **Edit → Save** queues a server-side rolling update of the master and replicas. Each backend is drained and each replacement must become healthy before the next member is removed. Saved instance bounds and drain time apply only through this Save. A progress dialog follows the operation. The master is deleted before its replacement is created; healthy replicas serve during this interval. See [Rolling application updates](ROLLING_UPDATES.md) for fixed-size groups, resizing, availability requirements and failure recovery.
+8. Wait for IAM propagation, LB provisioning and readiness. Open Load Balancer Details by clicking the LB row for live status, listener/readiness settings, shape, IP link and backend health. Scale down to minimum is located there; deployment details contain only CI/container information and the master's normal controls. **Delete** removes the complete group after target confirmation. **Scale down to minimum** appears above the deployed minimum; there is no Actions popup. Remove the saved Auto-scaling configuration, then master Edit → Save, to return to a standalone application. The right-side Auto-scaling card reflects saved configuration (LB enabled and scale-out ON/OFF). A separate Load balancer panel below the deployment list uses the same row/table styling and state badges as the CI deployment list: State, Name, IP Address and Backends. Its status follows the LB/NLB lifecycle independently of backend health. It has no minimize button or scale-out badge. It appears only for deployed groups, retains clearly marked last-known data on temporary read failures, and clears on configuration changes. Main-page settings do not silently change running groups: instance bounds, scale-out enablement and drain time apply through master **Edit → Save**. Other existing group settings are retained.
+
+New deployments use process-local controller state and immutable master tags. Polling and state changes do not write Container Instance metadata. CI Compose persists UI snapshots in `.ci-compose/runtime.json` and rolling jobs separately. Master Edit → Save drains/deletes/recreates the master once, with no stop, pause, retire or release-tag update. A static revision/startup condition coordinates the new controller with the updated members. See [current rolling-update design and compatibility](ROLLING_UPDATES.md).
+
+Legacy deployments without `stateMode: runtime` retain the older tag-state implementation until their next replacement. The legacy CAS tests and historical release notes below describe that compatibility path, not the current version-2 update engine.
+
+`LB_CREATE` means the controller is about to request LB creation, after its operation token has been durably saved. Without a discovered LB OCID, the UI says the LB has not yet been created or discovered, rather than claiming it is creating. The last error code and scheduled retry are logged immediately and become visible in the UI after a subsequent successful metadata write. While metadata writes themselves are failing, consult the controller log for the latest error; the UI can only show the last persisted state.
 
 The master uses restart policy `ALWAYS` so the controller can recover after process exits. Budget 0.5 GB RAM and 0.25 vCPU for its limits within the selected instance shape. Resource limits do not create dedicated hardware reservations; leave application headroom. Children use the master's shape, AD/FD, networking and application/sidecar configuration, with newly allocated **private** VNIC addresses. Use immutable application image digests for reproducible replicas. Image pull credentials returned in masked form cannot be reconstructed: masters using explicit `imagePullSecrets` are not supported as replica templates.
 
-Child names follow the project numbering (`nginx 1`, `nginx 2`, ...), checking all listed instances, including deleted instances. Membership is determined by group tags, never by display-name similarity. Ordinary edit/duplicate/restore paths refuse to copy managed group metadata or controllers. Roll out application/template changes as a new group. Automatic rolling updates and master failover are outside this version.
+Child names use the complete master deployment name (`nginx 1 auto-scaled 1`, `nginx 1 auto-scaled 2`, ...), checking all listed instances, including deleted instances. Membership is determined by group tags, never by display-name similarity. Replicas show a notice directing application edits and scale-down to the master instead of individual management buttons. Master Edit → Save uses a dedicated replacement path; ordinary duplicate/restore paths refuse to copy managed group metadata or controllers. Master Edit → Save performs a rolling update; automatic master failover remains outside this version.
+
+## Manual scale-down and group deletion (CI Compose 2.0.0)
+
+See [Rolling updates and group lifecycle](ROLLING_UPDATES.md) for the full flow, confirmation targets, checkpoint recovery and upgrade requirements. Delete removes the master, replicas and LB/NLB. Scale down removes all excess children to the **deployed** minimum while retaining the master and LB. Removing the saved settings followed by master Edit → Save creates a standalone application and removes the old group. A local removal-intent flag distinguishes an intentional removal from an empty template. There are no Actions or Dismantle UI controls.
+
+These operations use the selected local profile's existing permissions, validate compartment/group ownership and use resumable local files. They never update the master tags. Cancellation does not mutate OCI. Changing only a saved template does not change the running group. There is no automatic scale-down; load can trigger scale-out again after a manual reduction.
 
 ## Networking
 
-Use public LB/NLB subnet(s) with private Container Instance subnets where possible. All LB/NLB and instance subnets must already exist in the selected compartment/region and have suitable connectivity; this feature does not create or modify VCNs, subnets, NSGs, security lists or gateways. Select subnet(s) appropriate for the LB service and region; NLB uses exactly one.
+Use public LB/NLB subnet(s) with private Container Instance subnets where possible. All LB/NLB and instance subnets must already exist in the selected compartment/region and have suitable connectivity; this feature does not create or modify VCNs, subnets, NSGs, security lists or gateways. The configuration form selects exactly one subnet for either LB or NLB. Select a subnet appropriate for the LB service and region.
 
 Permit client-to-listener traffic, LB-to-backend and health-check traffic, and controller-to-backend HTTP probes. Private replicas also need image registry and OCI API egress (appropriate NAT/service gateway paths). The master needs access to the Container Instances, VNIC, LB/NLB and optionally Monitoring APIs. Only the configured application endpoint is exposed through the LB; controller/ordinary sidecars have no listeners added automatically. A new NLB disables source/destination preservation and backend source preservation to avoid introducing transparent-mode routing requirements. Existing NLB routing/security configuration remains the operator's responsibility.
 
-The current model maps **one application container/backend port per group** to one backend set. Multiple exposed ports elsewhere in CI Compose continue to work normally, but additional LB listeners/backend sets must be configured separately.
+The current model maps **one backend port per group** to one backend set. Multiple exposed ports elsewhere in CI Compose continue to work normally, but additional LB listeners/backend sets must be configured separately.
 
 ## Response-time policy
 
@@ -60,48 +72,37 @@ Default policy when automatic scale-out is enabled:
 
 `httpProbe` issues a side-effect-free HTTP GET to the configured path on each serving backend about every ten seconds and measures response-header time. Redirects are not followed. A window needs adequate samples. Probe failures, gaps after an outage, unhealthy members and missing/stale metrics reset the sustained-overload decision rather than causing unbounded scaling. Select a representative application path; an inexpensive `/ready` endpoint may remain fast while application work is overloaded.
 
-`lbMetrics` is available only with an HTTP OCI LB listener. It reads complete one-minute `oci_lbaas.responseTimeHttpHeader` and `httpRequests` buckets for the configured backend set. The response value is a **mean**, not p95. The latest measured mean is also exposed in the compact control metadata for the UI. A minute is evaluated only once, with a minimum request count. NLB uses `httpProbe` because HTTP latency is an application-layer measurement. An existing LB's dedicated listener/backend set must match the declared protocol.
+`lbMetrics` is available only with an HTTP OCI LB listener. It reads complete one-minute `oci_lbaas.responseTimeHttpHeader` and `httpRequests` buckets for the configured backend set. The response value is a **mean**, not p95. The controller logs measured results; sample history remains in controller memory. A minute is evaluated only once, with a minimum request count. NLB uses `httpProbe` because HTTP latency is an application-layer measurement. An existing LB's dedicated listener/backend set must match the declared protocol.
 
 Health checks decide where traffic may go. Slow representative responses decide whether to add capacity. A new child is not registered before its readiness check succeeds; scaling completes only after LB backend health becomes `OK`. Only one pending child is allowed, and creating, inactive, failed and deleting members count toward the maximum until deleted. Pausing prevents subsequent controller mutations; a request already submitted to OCI may still finish.
 
 ## OCI metadata, concurrency and recovery
 
-Reserved free-form keys:
+Newly created/replaced masters use runtime mode. Immutable master tags contain `ciComposeGroup`, `ciComposeRole`, `ciComposeRevision`, `ciComposeOperation` and the compact `ciComposeConfig` settings summary. Children carry identity/revision/operation tags. All are supplied during CREATE; the new controller does not update master or child tags.
 
-| Tag | Resource / purpose |
-| --- | --- |
-| `ciComposeGroup` | Master, children and created LB/NLB: immutable group UUID |
-| `ciComposeRole` | Container Instance: `master` or `child` |
-| `ciComposeControl` | Master: compact versioned target, pause flag, cooldown timestamp, lease and status |
-| `ciComposePending` | Master: pending CI/LB operation token, start time, child number and template fingerprint |
-| `ciComposeOperation` | Child: idempotent create token, used to recover lost API responses |
-| `ciComposeEndpoint` | Master/child: last registered private IP; proves ownership for deleted-member backend cleanup |
+The LB/NLB has the group UUID and, after a rolling update finishes, a completed group revision. This revision is written once by the server with ETag/If-Match and allows controller restart after manual scale-down. It is not a heartbeat, lease or per-poll state write.
 
-Five free-form tag slots are reserved on the master (group, role, control, pending, endpoint); each value stays within 256 characters. The existing architecture/volume/FSS/port tags are preserved within OCI's ten-tag total. The create preflight rejects insufficient tag budget. Children get the group, role and operation token, then their endpoint tag, and have no master control/pending tags.
+Controller sample windows and transient state live in memory. Stable per-revision creation tokens and OCI discovery recover accepted resources. UI snapshots and operation checkpoints live under `.ci-compose/`; do not remove that directory during an active operation. Empty local templates can recover settings from immutable master tags and the controller specification. One controller/operator workflow is expected per group; no remote distributed lease is used. Old deployed specifications without runtime mode retain legacy control/pending/endpoint metadata behavior until master Edit → Save replaces them. Updating the image or restarting alone does not rewrite that specification.
 
-Controller updates to master metadata use OCI `UpdateContainerInstance` with the latest **ETag / If-Match**. Tag-only updates are separate from application deployment replacement. A short renewable lease and conditional revisions prevent overlapping controllers or a stale UI command from silently winning. After an asynchronous metadata update the controller waits until its fenced revision is visible before acting. A new process can take over after the previous lease expires (up to two minutes). No OCI CLI binary is needed; the SDK invokes the same OCI APIs.
+If the master is stopped or lost outside these flows, its controller stops; existing LB and children can keep serving. Automatic master failover is outside this version. Direct OCI edits/deletions can require manual backend reconciliation. The Delete UI instead removes the complete group through the resumable workflow.
 
-The controller discovers all members and the created LB/NLB using paginated OCI queries. A create token is saved **before** sending a create request. The same token and template fingerprint are reused after an ambiguous failure. If the child already exists, its tag proves the operation completed. A changed template or an unresolved operation past the startup deadline blocks further creation for operator reconciliation, rather than minting new tokens. The persisted metadata contains no application environment variables or wallet passwords.
+## Shared controller and sidecar IAM
 
-IP addresses, lifecycle states, backend membership and health are fetched from OCI. Measurement windows and the recent event buffer live in controller memory and reset after restart. Existing replicas remain in place. Endpoint tags let the controller remove backend entries for explicitly deleted group members while those deleted resources remain discoverable; unrelated entries are preserved. If resources/tags are removed outside CI Compose or OCI no longer lists an old deleted resource, inspect stale backends manually.
+The main-menu **Policies Setup** dialog uses one shared dynamic group and one common policy list for sidecars and the controller. Use an existing dynamic group that matches the Container Instances in the selected compartment. There is no separate Auto-scaling policies section, master selector, user-group OCID form or automatic per-master IAM setup during deployment. The retired `automatePolicies` flag is ignored, including when old saved configurations still contain `true`.
 
-If the master is stopped or lost, its controller stops. The LB and children keep serving healthy traffic. This design provides a single controller, not automatic master failover. The group can be paused independently, and master deletion requires explicit acknowledgement that children and the balancer remain running.
+The shared list retains its existing CI, networking, logging and application-sidecar permissions, and adds:
 
-## Controller IAM automation
+```text
+Allow dynamic-group <existing-group> to {LOAD_BALANCER_INSPECT, LOAD_BALANCER_READ, LOAD_BALANCER_CREATE, LOAD_BALANCER_UPDATE} in compartment <compartment>
+Allow dynamic-group <existing-group> to {NETWORK_LOAD_BALANCER_INSPECT, NETWORK_LOAD_BALANCER_READ, NETWORK_LOAD_BALANCER_CREATE, NETWORK_LOAD_BALANCER_UPDATE} in compartment <compartment>
+Allow dynamic-group <existing-group> to read metrics in compartment <compartment>
+```
 
-Automatic setup uses a unique `ci-compose-autoscaler-<group UUID>` dynamic group whose matching rule selects the **exact master Container Instance OCID**, not every Container Instance in the compartment. IAM writes use the tenancy's discovered home region. The policy is created in the selected compartment and uses the dynamic group's OCID, avoiding identity-domain name assumptions.
+These statements have no WHERE condition and apply to every matching group member, including replicas. They do not add whole-LB/NLB deletion rights. Existing broad policies can independently grant further permissions. The controller does not modify security lists or NSG rules. Resource principal identity is shared by containers inside the same Container Instance.
 
-Granted controller permissions cover:
+The selected OCI user profile remains responsible for initial deployment and user-requested actions such as restart, manual scale-down and group deletion. Its user permissions are separate from resource-principal dynamic-group policies; add the necessary user-group permissions through normal tenancy IAM administration. Deployment no longer needs dynamic-group or policy administration permissions.
 
-- Listing/reading Container Instances, inspecting containers, and updating instance metadata.
-- With scale-out enabled: creating Container Instances/containers and reading the master application template.
-- Reading existing networking and using VNICs/subnets/NSGs only when creating instances or a balancer.
-- Reading/updating the selected LB service's resources, with create permission only when the configuration creates a new LB/NLB.
-- Reading `oci_lbaas` metrics only when native LB metrics and scale-out are enabled.
-
-No IAM, Object Storage, Vault/Secret-content, database, Compute VM, Container Instance deletion or whole-LB deletion rights are granted to the controller by this automation. Application sidecars still need their own existing permissions. The generated controller policy is compartment-scoped on targets; application checks constrain it to the approved group/backend set. Other containers inside the master share the instance's identity boundary—sidecar separation is not independent per-container IAM isolation.
-
-Existing broad policies can independently grant children additional rights. This setup does not revoke or tighten unrelated policies. Existing same-name IAM objects are reused only if their ownership metadata, matching rule and statements match exactly; conflicts fail without overwriting them. If IAM bootstrap fails after master creation, the API returns the successful master and a warning. Retry from **Configure controller IAM** in master details after resolving privileges/propagation, rather than recreating the master.
+Legacy dedicated controller policy REST endpoints remain for compatibility and explicit administration, but the normal UI does not call them. No existing IAM resources are changed or removed by this UI simplification.
 
 ## Example saved configuration
 
@@ -111,14 +112,13 @@ Save this under `projectResources.autoscaling` alongside the existing ports, vol
 {
   "enabled": true,
   "scaleOutEnabled": true,
-  "automatePolicies": true,
-  "controllerImage": "mikarinneoracle/ci-sidecar-autoscaler:0.1.0",
+  "automatePolicies": false,
+  "controllerImage": "mikarinneoracle/ci-sidecar-autoscaler:0.1.1",
   "minReplicas": 1,
   "maxReplicas": 3,
   "cooldownSeconds": 300,
   "loadBalancer": {
     "type": "lb",
-    "containerName": "nginx",
     "backendPort": 8080,
     "backendSetName": "app",
     "create": {
@@ -152,9 +152,9 @@ npm ci
 npm test
 # The controller has its own minimal, version-locked SDK package set.
 # Requires Docker Hub authentication as an account allowed to push to mikarinneoracle:
-./scripts/publish-autoscaler.sh 0.1.0
+./scripts/publish-autoscaler.sh 0.1.1
 # Verify that the registry manifest contains both platforms:
-docker buildx imagetools inspect mikarinneoracle/ci-sidecar-autoscaler:0.1.0
+docker buildx imagetools inspect mikarinneoracle/ci-sidecar-autoscaler:0.1.1
 ```
 
 The publish script builds `linux/amd64,linux/arm64` with `Dockerfile.autoscaler` and pushes only the versioned Docker Hub tag. It does not overwrite the existing sidecar images or publish `latest`. Deployment injects `CI_COMPOSE_AUTOSCALING` with non-secret settings; OCI supplies Resource Principal authentication. No host OCI keys are embedded in the image.
@@ -171,7 +171,7 @@ All OCI-backed group routes require `configId` selecting a shared configuration 
 - `POST` to the policy route with `{ "confirm": true }`: idempotent controller IAM setup using the caller's profile, never the controller's credentials.
 - Master deletion uses the existing DELETE route with `preserveAutoscalingChildren=true` acknowledgement. This deliberately does not delete children, shared infrastructure or IAM resources.
 
-See [the NGINX lab](../labs/autoscaling-nginx.html) and its [Compose example](../labs/autoscaling-nginx/compose.yaml). Unit/integration tests use fake OCI adapters, actual SDK serializers and local HTTP servers; they do not demonstrate real tenancy capacity, IAM propagation or a successful OCI deployment. Those require a scoped cloud acceptance run.
+See [the PHP lab](../labs/autoscaling-php.html) and its [Compose example](../labs/autoscaling-php/compose.yaml). Unit/integration tests use fake OCI adapters, actual SDK serializers and local HTTP servers; they do not demonstrate real tenancy capacity, IAM propagation or a successful OCI deployment. Those require a scoped cloud acceptance run.
 
 ## Oracle references
 
@@ -191,3 +191,33 @@ See [the NGINX lab](../labs/autoscaling-nginx.html) and its [Compose example](..
 - Registry index digest: `sha256:e790c98f9866f960359d856b4cbe252ec93e610f877aabaf9fc2545ca5c4d107`. Both linux/amd64 and linux/arm64 platform manifests were verified after push.
 
 A real OCI end-to-end deployment, IAM propagation and load-triggered cloud scale-out have **not** been validated in this run. Use the lab with an explicitly selected configuration for cloud acceptance testing before relying on this feature operationally.
+
+## Apache/PHP load test
+
+The standalone [PHP lab](../labs/autoscaling-php.html) uses one Apache/PHP application container per instance: `mikarinneoracle/ci-compose-autoscaling-php:0.1.0` (amd64 and arm64). `/work` queues requests behind configurable work slots and an `IDLE_MS` delay; `/ready` is served statically by Apache. See the [Finnish instructions](../labs/autoscaling-php/README.md), [importable YAML](../labs/autoscaling-php/compose.yaml) and [security check](../labs/autoscaling-php/SECURITY-CHECK.md). The Node image below records the earlier test-image release; the current lab deploys Apache/PHP.
+
+## Image release — 2026-11-02
+
+- Controller published to Docker Hub: `mikarinneoracle/ci-sidecar-autoscaler:0.1.1`. Index digest: `sha256:6db5ae97740b2675aebe33db7d27d5cc2820dbc30b1acdcd9dda64652df187ab`.
+- Node load-test image published to FRA OCIR: `fra.ocir.io/fr2nn44e4hr7/ci-compose-autoscaling-test:0.1.0`. Index digest: `sha256:c75dde0c06873da1d6e9ee87b10ecbffccc1571e67a3e9a979769077189ccf54`.
+- Both registry indexes contain linux/amd64 and linux/arm64 images; runtime smoke tests passed on both architectures.
+- `npm test`: 54 passing tests. No OCI Container Instance, LB/NLB, networking rule or IAM resource was created or modified for this image release. Cloud deployment and load-triggered scale-out remain the next acceptance-test step.
+
+## Controller file logs with LogWriter
+
+The prepared-container tag `0.1.1` can mirror structured stdout events to `/var/log/ci-compose/autoscaler.log`. Add a LogWriter through the architecture-aware Sidecar Gallery, configure that exact `log_file`, an existing `log_ocid` and a non-empty `log_header`, and mount a shared EMPTYDIR volume covering the path. CI Compose mounts the same volume into the controller automatically. Ordinary deployments and other application log readers retain their existing behavior. All application containers and user sidecars, including a LogWriter configured for the controller log path, are retained in replicas and controller-free standalone replacements. Only CIComposeAutoscaler (including its legacy name) is omitted. Sidecar images, environment variables, log destinations, resource limits and mounts are preserved; replica tags/network identities are generated separately. Apply master Edit → Save to replace existing replicas that were created without the LogWriter.
+
+With this reader enabled, generated exact-master IAM includes `use log-content` in the selected compartment. It does not grant log/log-group creation or deletion. All containers in a Container Instance share its principal identity. The collector still needs network access to OCI Logging in its configured region.
+
+Events include `SCALE_REQUESTED`, `CHILD_CREATED`, `SCALE_COMPLETE`, `STARTUP_TIMEOUT`, `CONTROLLER_STARTED` and `RECONCILE_ERROR`. Error events omit SDK error payloads. Files rotate at 5 MB with one backup; stdout is retained if file writing fails. The existing LogWriter follows new lines, so events written before it attaches may not be ingested. File tailing/rotation can be tested locally with `node scripts/test-autoscaler-logwriter.js`; actual OCI ingestion remains a cloud acceptance check.
+
+Initial controller logging release 2026-11-02 (the temporary `0.1.2` tag has since been removed):
+index `sha256:9a5c51c92f6746424487c3bc94d67d1aef0f91fcc98fe5d33b01ee105674ca3d`.
+Both amd64 and arm64 packaged loggers passed a network-isolated smoke test.
+The published ARM LogWriter image’s actual tail library received scaling events
+across a file rotation in a local integration test. `npm test`: 62 passing tests.
+Actual delivery to the selected OCI log has not been exercised by these tests.
+
+On 2026-11-02, the prepared-container tag `mikarinneoracle/ci-sidecar-autoscaler:0.1.1` was initially updated to the same logging-enabled index `sha256:9a5c51c92f6746424487c3bc94d67d1aef0f91fcc98fe5d33b01ee105674ca3d`.
+
+The current `0.1.1` index is `sha256:11f1dc3f68b9c66bf268c8603ffda5545666904029ae110faa0d5e30520a8039`, with heartbeat/lease renewal removed. Both architecture images passed all nine metadata tests, including a simulated 24-hour period with zero writes and one-time cleanup of legacy owner/expiry fields. End-to-end controller tests also verified that stable LB-only operation and changing scale-out measurements do not write tags, and that ambiguous operations resume immediately after restart. The obsolete Docker Hub `0.1.2` tag was deleted; lab/default references remain `0.1.1`.

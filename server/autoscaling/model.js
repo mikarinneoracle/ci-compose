@@ -1,13 +1,20 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
 const PORT_TAGS = require('../../public/js/container-port-tags');
-const CONTROLLER_NAME = 'CiComposeAutoscaler';
+const { backendSetName } = require('../../public/js/autoscaling-names');
+const CONTROLLER_NAME = 'CIComposeAutoscaler';
+// Retain support for masters deployed before the capitalization change.
+const isController = container => [CONTROLLER_NAME, 'CiComposeAutoscaler'].includes(container.displayName);
+const CONTROLLER_LOG_FILE = '/var/log/ci-compose/autoscaler.log';
+const isControllerLogWriter = container => container.environmentVariables?.log_file === CONTROLLER_LOG_FILE;
 const GROUP_TAG = 'ciComposeGroup';
 const ROLE_TAG = 'ciComposeRole';
 const OP_TAG = 'ciComposeOperation';
 const CONTROL_TAG = 'ciComposeControl';
 const PENDING_TAG = 'ciComposePending';
 const ENDPOINT_TAG = 'ciComposeEndpoint';
+const CONFIG_TAG = 'ciComposeConfig';
+const REVISION_TAG = 'ciComposeRevision';
 
 function fail(message) {
   const error = new Error(message); error.statusCode = 400; throw error;
@@ -37,19 +44,22 @@ function normalizeSettings(input, context = {}) {
   const result = {
     enabled: true,
     scaleOutEnabled: input.scaleOutEnabled !== false,
-    automatePolicies: input.automatePolicies === true,
+    // Shared dynamic-group policies are configured once through Policies Setup.
+    // Ignore the retired flag in older saved configurations and API payloads.
+    automatePolicies: false,
+    controllerLogEnabled: input.controllerLogEnabled === true,
     region: required(context.region || input.region, 'region', /^[a-z0-9-]+$/),
     compartmentId: required(context.compartmentId || input.compartmentId, 'compartmentId'),
-    controllerImage: required(input.controllerImage || 'mikarinneoracle/ci-sidecar-autoscaler:0.1.0', 'controllerImage'),
+    controllerImage: required(input.controllerImage || 'mikarinneoracle/ci-sidecar-autoscaler:0.1.1', 'controllerImage'),
     maxReplicas: integer(input.maxReplicas, 4, 1, 100, 'maxReplicas'),
     minReplicas: integer(input.minReplicas, 1, 1, 100, 'minReplicas'),
     cooldownSeconds: integer(input.cooldownSeconds, 300, 30, 86400, 'cooldownSeconds'),
     startupTimeoutSeconds: integer(input.startupTimeoutSeconds, 600, 60, 3600, 'startupTimeoutSeconds'),
+    rollingUpdate: { drainSeconds: integer(input.rollingUpdate?.drainSeconds, 30, 5, 3600, 'rollingUpdate.drainSeconds') },
     loadBalancer: {
       type: lb.type,
-      backendSetName: required(lb.backendSetName || 'app', 'backendSetName', /^[a-zA-Z0-9_-]{1,32}$/),
-      backendPort: integer(lb.backendPort, undefined, 1, 65535, 'backendPort'),
-      containerName: required(lb.containerName, 'containerName')
+      backendSetName: context.projectName ? backendSetName(context.projectName) : required(lb.backendSetName || 'app', 'backendSetName', /^[a-zA-Z0-9_-]{1,32}$/),
+      backendPort: integer(lb.backendPort, undefined, 1, 65535, 'backendPort')
     },
     health: {
       path: httpPath(input.health?.path || '/ready', 'health.path'),
@@ -67,7 +77,6 @@ function normalizeSettings(input, context = {}) {
       timeoutMs: integer(input.signal?.timeoutMs, 5000, 100, 30000, 'signal.timeoutMs')
     }
   };
-  if (!result.scaleOutEnabled) { result.minReplicas = 1; result.maxReplicas = 1; }
   if (result.minReplicas > result.maxReplicas) fail('minReplicas exceeds maxReplicas');
   if (lb.id) {
     result.loadBalancer.id = required(lb.id, 'loadBalancer.id', /^ocid1\.(loadbalancer|networkloadbalancer)\.[a-z0-9._-]+$/);
@@ -102,6 +111,7 @@ function groupTags(tags, groupId, role, operation) {
   delete result[CONTROL_TAG];
   delete result[PENDING_TAG];
   delete result[ENDPOINT_TAG];
+  if (role === 'child') delete result[CONFIG_TAG];
   if (operation) result[OP_TAG] = operation;
   if (Object.keys(result).length > 10) fail('Autoscaling metadata exceeds OCI limit of 10 free-form tags; reduce exposed port tags');
   return result;
@@ -109,15 +119,26 @@ function groupTags(tags, groupId, role, operation) {
 function prepareMaster(details, input, context) {
   const settings = normalizeSettings(input, { ...context, compartmentId: details.compartmentId });
   if (!settings) return details;
-  if ((details.containers || []).some(c => c.displayName === CONTROLLER_NAME)) fail(`${CONTROLLER_NAME} is reserved`);
-  const application = details.containers.find(c => c.displayName === settings.loadBalancer.containerName);
-  if (!application) fail('Autoscaling backend container was not found');
-  const taggedPort = PORT_TAGS.port(details.freeformTags, application.displayName);
-  if (String(taggedPort) !== String(settings.loadBalancer.backendPort)) fail('Autoscaling backendPort must match the selected container port configuration');
-  const groupId = randomUUID();
+  if ((details.containers || []).some(isController)) fail(`${CONTROLLER_NAME} is reserved`);
+  const application = (details.containers || []).find(container => Number(PORT_TAGS.port(details.freeformTags, container.displayName)) === settings.loadBalancer.backendPort);
+  if (!application) fail('Autoscaling backendPort must match the deployment port configuration');
+  // Older controller images require this internal field. Derive it from the port; never require a UI selection.
+  settings.loadBalancer.containerName = application.displayName;
+  const groupId = context?.groupId || randomUUID();
   const tags = groupTags(details.freeformTags, groupId, 'master');
-  tags[CONTROL_TAG] = JSON.stringify({ v: 1, d: settings.minReplicas, p: false, c: Date.now(), s: 'STARTING' });
-  if (Object.keys(tags).length + 2 > 10) fail('Autoscaling requires five free-form tag slots on the master');
+  if (context?.stateMode === 'runtime') {
+    settings.stateMode = 'runtime';
+    settings.revisionId = context.revisionId || randomUUID();
+    if (context.rolloutBarrier) settings.rolloutBarrier = context.rolloutBarrier;
+    const config = { v: 2, n: settings.minReplicas, x: settings.maxReplicas, a: settings.scaleOutEnabled,
+      lb: settings.loadBalancer.type, bp: settings.loadBalancer.backendPort, bs: settings.loadBalancer.backendSetName,
+      hp: settings.health.port, h: settings.health.path, lp: settings.loadBalancer.create?.listenerPort, p: settings.loadBalancer.protocol };
+    tags[CONFIG_TAG] = JSON.stringify(config);
+    if ([...tags[CONFIG_TAG]].length > 256) { delete config.h; tags[CONFIG_TAG] = JSON.stringify(config); }
+    if ([...tags[CONFIG_TAG]].length > 256) fail('Master configuration snapshot exceeds the OCI tag value limit');
+    tags[REVISION_TAG] = settings.revisionId;
+  } else tags[CONTROL_TAG] = JSON.stringify({ v: 1, d: settings.minReplicas, p: false, c: Date.now(), s: 'STARTING' });
+  if (Object.keys(tags).length + (context?.stateMode === 'runtime' ? 1 : 2) > 10) fail('Autoscaling requires five free-form tag slots on the master');
   groupTags(tags, groupId, 'child', randomUUID()); // Validate child tag budget before creating the master.
   settings.groupId = groupId;
   // Copy only SDK create fields supplied by the existing create path; no credentials are stored in state.
@@ -125,18 +146,62 @@ function prepareMaster(details, input, context) {
   master.freeformTags = tags;
   master.containerRestartPolicy = 'ALWAYS';
   master.containers = master.containers.map(c => ({ ...c, freeformTags: { ...tags } }));
+  const logWriters = master.containers.filter(isControllerLogWriter);
+  if (logWriters.length > 1) fail('Configure only one LogWriter for the controller log');
+  let logMount;
+  if (logWriters.length) {
+    const writer = logWriters[0];
+    required(writer.environmentVariables.log_ocid, 'controller LogWriter log_ocid', /^ocid1\.log\.[a-zA-Z0-9._-]+$/);
+    required(writer.environmentVariables.log_header, 'controller LogWriter log_header');
+    logMount = (writer.volumeMounts || []).filter(mount => mount.mountPath && CONTROLLER_LOG_FILE.startsWith(`${mount.mountPath.replace(/\/$/, '')}/`))
+      .sort((a, b) => b.mountPath.length - a.mountPath.length)[0];
+    if (!logMount || !master.volumes?.some(volume => volume.name === logMount.volumeName && volume.volumeType === 'EMPTYDIR')) fail('Controller LogWriter requires a shared EMPTYDIR volume covering its log_file');
+  }
+  settings.controllerLogEnabled = Boolean(logMount);
   master.containers.push({
     displayName: CONTROLLER_NAME,
     imageUrl: settings.controllerImage,
     isResourcePrincipalDisabled: false,
     resourceConfig: { memoryLimitInGBs: 0.5, vcpusLimit: 0.25 },
     freeformTags: { ...tags },
-    environmentVariables: { CI_COMPOSE_AUTOSCALING: JSON.stringify(settings) }
+    environmentVariables: { CI_COMPOSE_AUTOSCALING: JSON.stringify(settings), ...(logMount ? { CI_COMPOSE_AUTOSCALER_LOG_FILE: CONTROLLER_LOG_FILE } : {}) },
+    ...(logMount ? { volumeMounts: [{ ...logMount, isReadOnly: false }] } : {})
   });
   return master;
 }
 function pick(object, fields) {
   return Object.fromEntries(fields.filter(key => object[key] !== undefined).map(key => [key, structuredClone(object[key])]));
+}
+function emptySecurityDefault(value) {
+  return value === undefined || value === null || value === '' ||
+    typeof value === 'object' && Object.values(value).every(emptySecurityDefault);
+}
+// GET responses contain service defaults which are not public CREATE inputs.
+// In particular, seLinuxOptions:{type:null} still triggers the service whitelist.
+function createSecurityContext(context) {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) fail('Invalid container security context');
+  if (context.securityContextType && context.securityContextType !== 'LINUX') fail('Unsupported container security context type');
+  const fields = ['securityContextType', 'runAsUser', 'runAsGroup', 'isNonRootUserCheckEnabled', 'isRootFileSystemReadonly', 'capabilities'];
+  for (const [key, value] of Object.entries(context)) {
+    if (!fields.includes(key) && !emptySecurityDefault(value)) fail(`Cannot clone non-default unsupported container security field: ${key}`);
+  }
+  const result = { securityContextType: 'LINUX' };
+  for (const key of fields.slice(1, -1)) if (context[key] !== undefined && context[key] !== null) result[key] = structuredClone(context[key]);
+  if (context.capabilities != null) {
+    for (const [key, value] of Object.entries(context.capabilities)) {
+      if (!['addCapabilities', 'dropCapabilities'].includes(key) && !emptySecurityDefault(value)) fail(`Cannot clone unsupported container capability field: ${key}`);
+    }
+    result.capabilities = pick(context.capabilities, ['addCapabilities', 'dropCapabilities'].filter(key => context.capabilities[key] != null));
+  }
+  return result;
+}
+function sanitizeCreateSecurityContexts(details) {
+  const result = structuredClone(details);
+  for (const container of result.containers || []) {
+    if (container.securityContext == null) delete container.securityContext;
+    else container.securityContext = createSecurityContext(container.securityContext);
+  }
+  return result;
 }
 function childFromMaster(master, containers, operation, displayName) {
   const details = pick(master, ['compartmentId', 'availabilityDomain', 'faultDomain', 'shape', 'volumes', 'dnsConfig']);
@@ -150,20 +215,31 @@ function childFromMaster(master, containers, operation, displayName) {
     isPublicIpAssigned: false,
     ...(vnic.purpose ? { purpose: vnic.purpose } : index === 0 ? { purpose: 'PRIMARY' } : {})
   }));
-  details.containers = containers.filter(c => c.displayName !== CONTROLLER_NAME).map(c => ({
+  details.containers = containers.filter(c => !isController(c)).map(c => ({
     ...pick(c, ['displayName', 'imageUrl', 'isResourcePrincipalDisabled', 'resourceConfig', 'environmentVariables', 'arguments', 'command', 'volumeMounts', 'securityContext', 'healthChecks']),
     freeformTags: { ...details.freeformTags }
   }));
   if (!details.containers.length) fail('Replica template has no application containers');
   // Never propagate the controller, its settings, fixed VNIC IPs or generated DNS names.
-  return details;
+  return sanitizeCreateSecurityContexts(details);
 }
 function nextName(masterName, instances) {
-  const base = masterName.replace(/\s+\d+$/, '');
+  const base = `${masterName} auto-scaled`;
   const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`^${escaped}\\s*(\\d+)$`, 'i');
   const numbers = instances.map(item => Number(pattern.exec(item.displayName || '')?.[1] || 0));
   return `${base} ${Math.max(0, ...numbers) + 1}`;
+}
+function standaloneFromMaster(master, containers, operation) {
+  const details = childFromMaster(master, containers, operation, master.displayName);
+  for (const key of [GROUP_TAG, ROLE_TAG, CONTROL_TAG, PENDING_TAG, ENDPOINT_TAG, CONFIG_TAG, REVISION_TAG]) delete details.freeformTags[key];
+  // The operation token allows a retried disable to find the replacement instead of creating it twice.
+  details.freeformTags[OP_TAG] = operation;
+  details.vnics = master.vnics.map((vnic, index) => ({ ...details.vnics[index],
+    isPublicIpAssigned: Boolean(vnic.isPublicIpAssigned),
+    ...(vnic.displayName ? { displayName: vnic.displayName } : {}) }));
+  details.containers.forEach(container => { container.freeformTags = { ...details.freeformTags }; });
+  return details;
 }
 function loadBalancerDetails(settings) {
   const lb = settings.loadBalancer;
@@ -183,4 +259,4 @@ function loadBalancerDetails(settings) {
     shapeDetails: { minimumBandwidthInMbps: create.minBandwidthMbps, maximumBandwidthInMbps: create.maxBandwidthMbps } });
   return result;
 }
-module.exports = { CONTROLLER_NAME, GROUP_TAG, ROLE_TAG, OP_TAG, CONTROL_TAG, PENDING_TAG, ENDPOINT_TAG, normalizeSettings, prepareMaster, childFromMaster, nextName, loadBalancerDetails };
+module.exports = { CONTROLLER_NAME, isController, CONTROLLER_LOG_FILE, GROUP_TAG, ROLE_TAG, OP_TAG, CONTROL_TAG, PENDING_TAG, ENDPOINT_TAG, CONFIG_TAG, REVISION_TAG, normalizeSettings, prepareMaster, childFromMaster, standaloneFromMaster, nextName, loadBalancerDetails, sanitizeCreateSecurityContexts };

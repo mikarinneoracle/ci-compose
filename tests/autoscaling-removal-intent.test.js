@@ -1,0 +1,20 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const vm=require('node:vm');
+const {createRequire}=require('node:module');
+test('explicit removal intent survives configuration file reload while an empty imported template has no removal intent',t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'ci-config-removal-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const filename=require.resolve('../server/config-store');
+  const load=()=>{const context=vm.createContext({require:createRequire(filename),__dirname:path.join(directory,'server'),module:{exports:{}},process});vm.runInContext(fs.readFileSync(filename,'utf8'),context);return context.module.exports;};
+  const store=load();
+  const empty=store.create({name:'empty',config:{},projectResources:{}});
+  assert.equal(empty.projectResources.removeAutoscaling,undefined);
+  const saved=store.create({name:'removed',config:{},projectResources:{removeAutoscaling:true}});
+  assert.equal(load().get(saved.id).projectResources.removeAutoscaling,true);
+  const changed=load().update(saved.id,{name:'removed',revision:saved.revision,config:{region:'eu-frankfurt-1',compartmentId:'compartment'},projectResources:{removeAutoscaling:true,autoscaling:{enabled:true,loadBalancer:{type:'lb',backendPort:8080,create:{displayName:'LB',subnetIds:['subnet']}}}}});
+  assert.equal(changed.projectResources.removeAutoscaling,undefined);assert.equal(changed.projectResources.autoscaling.enabled,true);
+});

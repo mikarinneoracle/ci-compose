@@ -1,0 +1,154 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ContainerPortTags = require('../public/js/container-port-tags');
+const main = fs.readFileSync(require.resolve('../public/js/main'), 'utf8');
+const saveSource = main.slice(main.indexOf('async function saveCIChanges('), main.indexOf('// Duplicate current Container Instance'));
+
+function fixture({ enabled = true, createFails = false, deleteFails = false, approved = true, assignedPort = 8080, rollingJob = false } = {}) {
+  const requests = []; const notices = []; const confirmations = []; const reviews = [];
+  const settings = { enabled, loadBalancer: { type: 'lb', backendPort: 8080 }, scaleOutEnabled: false, automatePolicies: false };
+  const panel = { hidden: true, textContent: '' };
+  const saveButton = { disabled: false };
+  const context = vm.createContext({
+    console: { error() {} }, ContainerPortTags,
+    configurationState: { id: 'selected' }, configurationResources: { PHP: { autoscaling: settings } },
+    getConfiguration: () => ({ projectName: 'PHP', compartmentId: 'compartment' }),
+    currentEditingInstance: { id: 'old', displayName: 'PHP test', compartmentId: 'compartment', shape: 'CI.Standard.E4.Flex', shapeConfig: { ocpus: 1, memoryInGBs: 4 } },
+    isInEditMode: true,
+    document: { getElementById: id => id === 'detailsSubnetId' ? { value: 'private-subnet', checkValidity: () => true } : id === 'editAutoscalingSummary' ? panel : id === 'detailsSaveBtn' ? saveButton : null },
+    window: { detailsContainers_old: [{ displayName: 'php-app', imageUrl: 'example/php:1', port: assignedPort }], detailsVolumes_old: [], detailsPorts_old: [], detailsFileStorages_old: [] },
+    loadPortsAndVolumesForCINameForDetails: () => ({}), extractFileStoragesFromContainerInstance: () => [],
+    hasFileStoragesTag: () => false, hasIncompleteFileStorageDefinitions: () => false,
+    buildFileStorageVolumes: () => [], buildFileStorageVolumeMounts: () => [],
+    buildOCIUrl: (path, params = {}) => path + (params.configId ? `?configId=${params.configId}` : ''),
+    showNotification: text => notices.push(text), confirm: text => { confirmations.push(text); return approved; },
+    bootstrap: { Modal: { getInstance: () => null } }, exitEditMode() {}, loadContainerInstances: async () => {}, recordRollingProgress: async (id, configId) => { notices.push(`job:${id}:${configId}`); },
+    fetch: async (url, options = {}) => {
+      requests.push({ url, method: options.method || 'GET', body: options.body && JSON.parse(options.body) });
+      const result = url.includes('/autoscaling/validate') ? { settings } : options.method === 'POST' && !url.endsWith('/validate')
+        ? rollingJob ? { success: true, job: { id: 'rolling-job', status: 'running' } } : { success: !createFails, error: createFails ? 'Create rejected' : undefined, data: { id: 'replacement' } }
+        : { success: !(deleteFails && options.method === 'DELETE'), error: 'Deletion failed' };
+      return { ok: !(deleteFails && options.method === 'DELETE'), json: async () => result };
+    }
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'), 'utf8'), context);
+  context.recordEnablementReview = async (payload, settings) => { reviews.push({ payload, settings, mutationsBeforeReview: requests.filter(r => r.method === 'DELETE' || r.url.startsWith('/api/oci/container-instances?')).length }); return approved; };
+  vm.runInContext('confirmAutoscalingEnablement = recordEnablementReview', context);
+  vm.runInContext("showRollingUpdateProgress = recordRollingProgress", context);
+  vm.runInContext(saveSource, context);
+  return { context, requests, notices, confirmations, reviews, panel, saveButton, run: () => vm.runInContext("saveCIChanges('old')", context) };
+}
+
+test('Edit Save applies enabled card settings and creates replacement before deleting original', async () => {
+  const f = fixture(); await f.run();
+  const mutations = f.requests.filter(r => r.method === 'DELETE' || r.url.includes('/container-instances?'));
+  assert.deepEqual(mutations.map(r => r.method), ['POST', 'DELETE']);
+  assert.equal(mutations[0].url, '/api/oci/container-instances?configId=selected');
+  assert.equal(mutations[0].body.autoscaling.enabled, true);
+  assert.equal(mutations[0].body.subnetId, 'private-subnet');
+  assert.equal(f.reviews.length, 1); assert.equal(f.reviews[0].mutationsBeforeReview, 0);
+  assert.equal(f.confirmations.length, 0, 'summary Save replaces the additional browser confirmation');
+  assert.equal(f.reviews[0].settings.loadBalancer.backendPort, 8080);
+});
+
+test('replacement creation failure preserves original instance', async () => {
+  const f = fixture({ createFails: true }); await f.run();
+  assert.equal(f.requests.some(r => r.method === 'DELETE'), false);
+  assert.ok(f.notices.some(n => n.includes('Create rejected')));
+});
+
+test('deletion failure identifies replacement and warns against blind retry', async () => {
+  const f = fixture({ deleteFails: true }); await f.run();
+  assert.ok(f.notices.some(n => n.includes('Replacement created (replacement)') && n.includes('Both may still exist')));
+});
+
+test('disabled card leaves ordinary Edit Save without autoscaling', async () => {
+  const f = fixture({ enabled: false }); await f.run();
+  const create = f.requests.find(r => r.url === '/api/oci/container-instances' && r.method === 'POST');
+  assert.ok(create); assert.equal(create.body.autoscaling, undefined);
+  assert.equal(f.requests.some(r => r.url.includes('/autoscaling/validate')), false);
+  assert.equal(f.reviews.length, 0);
+  vm.runInContext('renderEditAutoscalingSummary()', f.context);
+  assert.equal(f.panel.hidden, true);
+});
+
+test('Cancel and missing backend assignment perform no deployment mutations', async () => {
+  for (const options of [{ approved: false }, { assignedPort: 9090 }]) {
+    const f = fixture(options); await f.run();
+    assert.equal(f.requests.some(r => r.method === 'DELETE' || r.method === 'POST' && !r.url.includes('/validate')), false);
+  }
+});
+
+test('enabled edit notice describes redeployment, controller and data loss', () => {
+  const f = fixture(); vm.runInContext('renderEditAutoscalingSummary()', f.context);
+  assert.equal(f.panel.hidden, false);
+  assert.match(f.panel.textContent, /Choose Next >/);
+  assert.match(f.panel.textContent, /automatically added controller/);
+  assert.match(f.panel.textContent, /ephemeral data will be lost/);
+});
+
+test('master Edit Save retains group settings independently of card and omits managed controller', async () => {
+  const f = fixture({ enabled: false });
+  f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'existing', ciComposeRole: 'master' };
+  f.context.window.detailsContainers_old.push({ displayName: 'CIComposeAutoscaler', imageUrl: 'managed:1' });
+  await f.run();
+  const create = f.requests.find(r => r.url === '/api/oci/container-instances?configId=selected');
+  assert.equal(create.body.redeployMasterId, 'old');
+  assert.equal(create.body.autoscaling, undefined);
+  assert.deepEqual(create.body.containers.map(c => c.displayName), ['php-app']);
+  assert.equal(f.requests.some(r => r.url.includes('/autoscaling/validate')), false);
+  assert.match(f.confirmations[0], /update the master and replicas one at a time/);
+  assert.equal(f.reviews.length, 0);
+  assert.match(f.confirmations[0], /surplus replicas above the minimum will be deleted/);
+  vm.runInContext('renderEditAutoscalingSummary()', f.context);
+  assert.equal(f.panel.hidden, false);
+  assert.match(f.panel.textContent, /other group settings and the LB are retained/);
+});
+
+test('child Save is blocked before any API request', async () => {
+  const f = fixture(); f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'existing', ciComposeRole: 'child' };
+  await f.run(); assert.equal(f.requests.length, 0);
+  assert.match(f.notices[0], /Edit the master/);
+});
+
+
+test('master Save opens server job progress and never deletes the source in the browser', async () => {
+  const f = fixture({ rollingJob: true });
+  f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'group', ciComposeRole: 'master' };
+  await f.run();
+  const request = f.requests.find(item => item.body?.redeployMasterId);
+  assert.equal(request.body.rollingUpdate, true);
+  assert.equal(f.requests.some(item => item.method === 'DELETE'), false);
+  assert.ok(f.notices.includes('job:rolling-job:selected'));
+});
+
+test('explicitly removed configuration uses standalone replacement confirmation and the server job', async () => {
+  const f = fixture({ enabled:false, rollingJob:true });
+  f.context.currentEditingInstance.freeformTags = { ciComposeGroup:'group', ciComposeRole:'master' };
+  f.context.configurationResources.PHP.removeAutoscaling = true;
+  await f.run();
+  const request = f.requests.find(item => item.body?.redeployMasterId);
+  assert.equal(request.body.removeAutoscaling,true);
+  assert.match(f.confirmations.at(-1),/standalone replacement/);
+  assert.match(f.confirmations.at(-1),/all replicas and the LB\/NLB/);
+  assert.equal(f.requests.some(item=>item.method==='DELETE'),false);
+});
+
+test('Create-style Next is reserved for initial LB enablement; ordinary and managed saves retain Save',()=>{
+  const f=fixture();vm.runInContext('renderEditAutoscalingSummary()',f.context);assert.equal(f.saveButton.innerHTML,'<i class="bi bi-arrow-right"></i> Next');
+  f.context.currentEditingInstance.freeformTags={ciComposeGroup:'group',ciComposeRole:'master'};
+  vm.runInContext('renderEditAutoscalingSummary()',f.context);assert.equal(f.saveButton.innerHTML,'Save');
+  delete f.context.currentEditingInstance.freeformTags;f.context.configurationResources.PHP.autoscaling.enabled=false;
+  vm.runInContext('renderEditAutoscalingSummary()',f.context);assert.equal(f.saveButton.innerHTML,'Save');
+});
+
+test('changing selected configuration during enablement review cannot submit the reviewed replacement',async()=>{
+  const f=fixture();
+  f.context.recordOtherReview=async()=>{f.context.configurationState.id='other';return true;};
+  vm.runInContext('confirmAutoscalingEnablement = recordOtherReview',f.context);
+  await f.run();assert.equal(f.requests.some(r=>r.method==='DELETE'||r.url.includes('/container-instances?')),false);
+  assert.equal(f.saveButton.disabled,false);
+});

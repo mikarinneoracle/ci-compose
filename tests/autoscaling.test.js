@@ -60,7 +60,7 @@ function fixture(overrides = {}) {
     }
   };
   const clock = () => time;
-  const store = new TagState(adapter, config, 'owner', clock, async () => {});
+  const store = new TagState(adapter, config, clock, async () => {});
   const controller = new Controller({ settings: config, adapter, store, clock, logger: { error() {} } });
   return { config, master, instances, creates, adapter, registered, store, controller, clock, advance(ms) { time += ms; } };
 }
@@ -117,13 +117,37 @@ test('tag state uses ETag CAS, preserves unrelated tags and stores no applicatio
   assert.throws(() => tagValue({ data: 'x'.repeat(256) }), /256/);
 });
 
-test('lease prevents two controllers from creating in the same group', async () => {
+test('controller startup reads existing metadata without creating a lease', async () => {
   const f = fixture({ minReplicas: 2 });
-  const competitor = new TagState(f.adapter, f.config, 'other-owner', f.clock, async () => {});
+  const competitor = new TagState(f.adapter, f.config, f.clock, async () => {});
   await f.store.acquire();
-  assert.equal(await competitor.acquire(), null);
+  assert.ok(await competitor.acquire());
   await f.controller.reconcile();
   assert.equal(f.creates.length, 1);
+  const control = JSON.parse(f.master.freeformTags[CONTROL_TAG]);
+  assert.equal(control.o, undefined); assert.equal(control.e, undefined);
+});
+
+test('a stable LB-only deployment does not update metadata during hours of polling', async () => {
+  const f = fixture({ scaleOutEnabled: false });
+  let writes = 0; const update = f.adapter.updateTags;
+  f.adapter.updateTags = async (...args) => { writes++; return update(...args); };
+  await f.controller.reconcile();
+  assert.ok(writes > 0, 'initial endpoint and state are saved');
+  writes = 0;
+  for (let n = 0; n < 24; n++) { f.advance(3600000); await f.controller.reconcile(); }
+  assert.equal(writes, 0);
+});
+
+test('automatic scale-out monitoring keeps changing measurements local without heartbeat writes', async () => {
+  const f = fixture({ maxReplicas: 3, signal: { source: 'httpProbe', thresholdMs: 10000 } });
+  let writes = 0; let sample = 10; const update = f.adapter.updateTags;
+  f.adapter.updateTags = async (...args) => { writes++; return update(...args); };
+  f.adapter.probe = async (ip, path, health) => ({ ok: true, ms: health ? 2 : sample++ });
+  await f.controller.reconcile(); writes = 0;
+  for (let n = 0; n < 120; n++) { f.advance(10000); await f.controller.reconcile(); }
+  assert.ok(f.store.runtime.lastLatencyMs > 10, 'new monitoring measurements remain available locally');
+  assert.equal(writes, 0); assert.equal(f.creates.length, 0);
 });
 
 test('minimum count creates a child, registers it and starts cooldown without deleting any existing instance', async () => {
@@ -148,8 +172,7 @@ test('ambiguous create survives restart and reuses the same operation token and 
     return realCreate(details, token);
   };
   await assert.rejects(f.controller.reconcile(), /Network timeout/);
-  f.advance(130000);
-  const store = new TagState(f.adapter, f.config, 'restarted', f.clock, async () => {});
+  const store = new TagState(f.adapter, f.config, f.clock, async () => {});
   const controller = new Controller({ settings: f.config, adapter: f.adapter, store, clock: f.clock });
   await controller.reconcile();
   assert.equal(f.creates.length, 2);
@@ -163,9 +186,8 @@ test('restart discovers a child created before the response was lost, without cr
   const create = f.adapter.createChild;
   f.adapter.createChild = async (details, token) => { await create(details, token); throw new Error('Lost response'); };
   await assert.rejects(f.controller.reconcile(), /Lost response/);
-  f.advance(130000);
   const restarted = new Controller({ settings: f.config, adapter: f.adapter,
-    store: new TagState(f.adapter, f.config, 'new', f.clock, async () => {}), clock: f.clock });
+    store: new TagState(f.adapter, f.config, f.clock, async () => {}), clock: f.clock });
   await restarted.reconcile();
   assert.equal(f.creates.length, 1);
   assert.equal(f.master.freeformTags[PENDING_TAG], undefined);
@@ -186,7 +208,7 @@ test('failed probes, missing metrics and a paused master never trigger replica c
   f.adapter.metrics = async () => null;
   await f.controller.reconcile(); assert.equal(f.creates.length, 0);
   const snapshot = await f.store.read(); snapshot.data.paused = true;
-  await f.store.save(snapshot, { fence: true, renewLease: false });
+  await f.store.save(snapshot, { fence: true });
   const registrations = f.registered.length;
   await f.controller.reconcile(); assert.equal(f.creates.length, 0);
   assert.equal(f.registered.length, registrations);
@@ -226,8 +248,8 @@ test('HTTP readiness rejects redirects and unsuccessful status codes', async t =
 });
 
 test('load-balancing-only mode maintains registration without metrics or child creation', async () => {
-  const f = fixture({ scaleOutEnabled: false, minReplicas: 5, maxReplicas: 5 });
-  assert.equal(f.config.minReplicas, 1); assert.equal(f.config.maxReplicas, 1);
+  const f = fixture({ scaleOutEnabled: false, minReplicas: 1, maxReplicas: 4 });
+  assert.equal(f.config.minReplicas, 1); assert.equal(f.config.maxReplicas, 4);
   f.adapter.metrics = async () => { throw new Error('LB-only mode must not read scaling metrics'); };
   for (let n = 0; n < 4; n++) { await f.controller.reconcile(); f.advance(600000); }
   assert.equal(f.creates.length, 0);
@@ -267,15 +289,69 @@ test('endpoint cleanup touches only deleted members belonging to the current gro
   assert.deepEqual(removed, ['10.0.0.9']);
 });
 
-test('NGINX lab imports as the intended two-container replica with an internal worker', () => {
+test('PHP lab imports as a single application with port 8080 and configurable work slots', () => {
   const fs = require('node:fs');
   const parser = require('../server/utils/docker-compose-parser');
-  const compose = parser.parseDockerCompose(fs.readFileSync(require('node:path').join(__dirname, '../labs/autoscaling-nginx/compose.yaml'), 'utf8'));
+  const compose = parser.parseDockerCompose(fs.readFileSync(require('node:path').join(__dirname, '../labs/autoscaling-php/compose.yaml'), 'utf8'));
   const { payload } = parser.convertToOCIPayload(compose, { compartmentId: 'compartment', subnetId: 'subnet' });
-  assert.deepEqual(payload.containers.map(c => c.displayName), ['nginx', 'worker']);
-  assert.deepEqual(payload.containers[0].command.slice(0, 2), ['/bin/sh', '-c']);
-  assert.match(payload.containers[0].command[2], /listen 8080/);
-  assert.deepEqual(payload.containers[1].command.slice(0, 2), ['node', '-e']);
-  assert.equal(payload.freeformTags.nginx, '8080');
-  assert.equal(payload.freeformTags.worker, undefined);
+  assert.deepEqual(payload.containers.map(c => c.displayName), ['php-app']);
+  assert.equal(payload.containers[0].imageUrl, 'mikarinneoracle/ci-compose-autoscaling-php:0.1.0');
+  assert.equal(payload.containers[0].environmentVariables.IDLE_MS, '100');
+  assert.equal(payload.containers[0].environmentVariables.APP_WORKERS, '1');
+  assert.equal(payload.freeformTags['php-app'], '8080');
+});
+
+test('minimum instances are created immediately with automatic scale-out OFF, then stay fixed', async () => {
+  const f = fixture({ scaleOutEnabled: false, minReplicas: 3, maxReplicas: 4 });
+  f.adapter.probe = async (ip, path, health) => { assert.equal(health, true, 'fixed groups do not sample load'); return { ok: true, ms: 1 }; };
+  f.adapter.metrics = async () => { throw new Error('No scaling metrics for fixed groups'); };
+  for (let n = 0; n < 12; n++) { await f.controller.reconcile(); f.advance(600000); }
+  assert.equal(f.creates.length, 2); assert.equal(f.instances.length, 3);
+  assert.equal(JSON.parse(f.master.freeformTags[CONTROL_TAG]).d, 3);
+});
+
+test('controller does not reconcile or write metadata while a rolling update owns the master', async () => {
+  const f = fixture({ minReplicas: 2 });
+  const control = JSON.parse(f.master.freeformTags[CONTROL_TAG]); control.u = randomUUID(); control.p = true;
+  f.master.freeformTags[CONTROL_TAG] = JSON.stringify(control);
+  const previous = JSON.stringify(f.master.freeformTags);
+  for (let n = 0; n < 4; n++) await f.controller.reconcile();
+  assert.equal(f.creates.length, 0); assert.equal(f.registered.length, 0);
+  assert.equal(JSON.stringify(f.master.freeformTags), previous);
+});
+
+for (const type of ['lb', 'nlb']) test(`${type} drain uses SDK-supported fields, preserves backend options and rejects foreign balancers`, async () => {
+  const config = settings({ loadBalancer: { type, backendPort: 8080, create: { displayName: 'LB', subnetIds: ['subnet'] } } }); config.groupId = randomUUID();
+  let owner = config.groupId; const requests = [];
+  const backend = { name: 'provider-name', ipAddress: '10.0.0.3', port: 8080, weight: 2, backup: false, offline: false, isBackup: false, isOffline: false };
+  const balancer = {
+    async getLoadBalancer() { return { loadBalancer: { id: 'lb', compartmentId: 'compartment', freeformTags: { [GROUP_TAG]: owner } } }; },
+    async getNetworkLoadBalancer() { return { networkLoadBalancer: { id: 'lb', compartmentId: 'compartment', freeformTags: { [GROUP_TAG]: owner } } }; },
+    async getBackendSet() { return { backendSet: { backends: [backend] } }; },
+    async updateBackend(request) { requests.push(request); Object.assign(backend, request.updateBackendDetails); }
+  };
+  const adapter = new OciAdapter({}, config, { ci: {}, network: {}, balancer });
+  await adapter.drainBackend('lb', '10.0.0.3');
+  const details = type === 'lb' ? lbModels.UpdateBackendDetails.getJsonObj(requests[0].updateBackendDetails) : nlbModels.UpdateBackendDetails.getJsonObj(requests[0].updateBackendDetails);
+  assert.equal(details[type === 'lb' ? 'drain' : 'isDrain'], true); assert.equal(details.weight, 2);
+  assert.equal(requests[0].backendName, 'provider-name'); assert.equal(await adapter.backendStatus('lb', '10.0.0.3'), 'DRAINING');
+  await adapter.drainBackend('lb', '10.0.0.3'); assert.equal(requests.length, 1);
+  owner = 'foreign'; await assert.rejects(adapter.drainBackend('lb', '10.0.0.3'), /ownership/);
+});
+
+for (const type of ['lb','nlb']) test(`${type} completed group revision is sealed once with ETag and preserves unrelated LB tags`, async () => {
+  const config=settings({loadBalancer:{type,backendPort:8080,create:{displayName:'LB',subnetIds:['subnet']}}});config.groupId=randomUUID();
+  const resource={id:'lb',compartmentId:'compartment',freeformTags:{[GROUP_TAG]:config.groupId,owner:'keep'}};
+  const requests=[];
+  const response=()=>({[type==='lb'?'loadBalancer':'networkLoadBalancer']:structuredClone(resource),[type==='lb'?'eTag':'etag']:'current'});
+  const balancer={getLoadBalancer:async()=>response(),getNetworkLoadBalancer:async()=>response(),
+    updateLoadBalancer:async r=>{requests.push(r);resource.freeformTags=r.updateLoadBalancerDetails.freeformTags;},
+    updateNetworkLoadBalancer:async r=>{requests.push(r);resource.freeformTags=r.updateNetworkLoadBalancerDetails.freeformTags;}};
+  const adapter=new OciAdapter({},config,{ci:{},network:{},balancer});
+  await adapter.sealRevision('lb','revision');await adapter.sealRevision('lb','revision');
+  assert.equal(requests.length,1);assert.equal(requests[0].ifMatch,'current');
+  const input=requests[0][type==='lb'?'updateLoadBalancerDetails':'updateNetworkLoadBalancerDetails'];
+  const serialized=type==='lb'?lbModels.UpdateLoadBalancerDetails.getJsonObj(input):nlbModels.UpdateNetworkLoadBalancerDetails.getJsonObj(input);
+  assert.equal(serialized.freeformTags.owner,'keep');assert.equal(serialized.freeformTags.ciComposeRevision,'revision');
+  resource.freeformTags[GROUP_TAG]='foreign';await assert.rejects(adapter.sealRevision('lb','another'),/ownership/);assert.equal(requests.length,1);
 });

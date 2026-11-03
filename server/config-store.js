@@ -51,7 +51,7 @@ function validatePayload(payload = {}) {
   }
   const autoscaling = normalizeSettings(projectResources.autoscaling, { compartmentId: payload.config?.compartmentId, region: payload.config?.region });
   return { name, config: { ...(payload.config || {}), projectName: name }, projectResources: {
-    ports: projectResources.ports || [], volumes: projectResources.volumes || [], fileStorages: projectResources.fileStorages || [], ...(autoscaling ? { autoscaling } : {})
+    ports: projectResources.ports || [], volumes: projectResources.volumes || [], fileStorages: projectResources.fileStorages || [], ...(autoscaling ? { autoscaling } : projectResources.removeAutoscaling === true ? { removeAutoscaling: true } : {})
   } };
 }
 

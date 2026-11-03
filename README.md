@@ -1,12 +1,12 @@
 <div align="center">
-  <img src="Boost-your-OCI-container-workflow-100.png" alt="CI Compose v1.0.0 workflow banner with Codex Skills" width="100%">
+  <img src="Boost-your-OCI-container-workflow-100.png" alt="CI Compose workflow banner with Codex Skills" width="100%">
 </div>
 
 # CI Compose
 
 CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastructure (OCI) Container Instances. It provides an intuitive interface for creating, configuring, and managing container instances with support for multiple containers, sidecars, volumes, OCI File Storage Service (FSS) file systems, and networking configurations.
 
-> **Notice:** This software (version 1.0.0) is currently intended for experimental use and evaluation purposes. It is not recommended for production environments at this time.
+> **Notice:** This software (version 2.0.0) is currently intended for experimental use and evaluation purposes. It is not recommended for production environments at this time.
 
 ## Features
 
@@ -34,11 +34,11 @@ The main-page **Load Balancing & Autoscaling** card configures automatic OCI LB/
 
 A dedicated [`mikarinneoracle/ci-sidecar-autoscaler:0.1.0`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) container runs only in the original master deployment. Children contain the application and its normal sidecars. The controller discovers resources through OCI APIs and keeps bounded control metadata in master tags—there is no Object Storage state dependency. Optional IAM automation creates an exact-master dynamic group and a separate controller policy.
 
-Save the settings, create and review a new master, then inspect its group status in deployment details. Existing groups keep their approved settings. No automatic scale-down is performed; stopping/deleting the master stops scaling while children and the LB remain running.
+Save the settings, create and review a new master, then inspect its group status in deployment details. Existing groups keep their approved settings. There is no automatic scale-down. Scale down to minimum is an explicit group action; Delete on the master removes the complete group after confirmation.
 
 - [Architecture, settings, IAM and image build/publish instructions](docs/AUTOSCALING.md)
-- [NGINX load balancing and autoscaling lab](labs/autoscaling-nginx.html), also available at `/autoscaling-nginx.html`
-- [Importable NGINX/worker Compose example](labs/autoscaling-nginx/compose.yaml)
+- [PHP auto-scaling lab](labs/autoscaling-php.html), also available at `/autoscaling-php.html`
+- [Importable Apache/PHP Compose example](labs/autoscaling-php/compose.yaml)
 
 ## Benefits of using sidecars
 
@@ -59,7 +59,17 @@ Use any runtime or tooling in sidecars without impacting the application image.
 - **Kubernetes-style patterns, simplified**
 Gain multi-container and sidecar benefits without managing Kubernetes clusters.
 
-## What's New in 1.0.0
+## What's New in 2.0.0
+
+- **Deployment groups**: OCI LB/NLB integration, minimum and maximum instance counts, and optional automatic scale-out with a master-only controller.
+- **Rolling Edit → Save**: Master and replicas are drained and replaced one at a time, with healthy peers serving. Master metadata is immutable; updates use local resumable checkpoints.
+- **Direct group controls**: Delete confirms removal of the master, all replicas and the LB/NLB. Scale down to minimum removes excess replicas while retaining the master and LB. Replica rows are managed through the master.
+- **Return to a standalone application**: Remove the saved Auto-scaling configuration, then use master Edit → Save. The standalone replacement is checked before deleting the group and LB/NLB.
+- **Reload recovery**: Local runtime snapshots and job checkpoints survive browser reloads. Immutable tags recover deployment settings when local templates are empty.
+
+See [Rolling updates and group lifecycle](docs/ROLLING_UPDATES.md) for workflow, upgrade requirements and availability limits. Version 2.0.0 remains experimental; local tests do not establish production readiness.
+
+## Earlier changes in 1.0.0
 
 Version 1.0.0 builds on 0.1.2 with project-backed configuration, safer configuration management, and a tested Codex workflow:
 
@@ -390,3 +400,5 @@ oci container-instances container-instance restart \
 For experimental features and labs, see [Labs](labs/README.md).
 
 The NGINX lab has been updated for 0.1.2 with an optional OCI File Storage path alongside the original Object Storage flow, including FSS setup steps and screenshots.
+
+Master **Edit → Save** supports [rolling application updates](docs/ROLLING_UPDATES.md), with minimum instance counts, backend draining and a progress dialog. Saving the Auto-scaling configuration alone never changes an existing deployment.

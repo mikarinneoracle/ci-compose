@@ -1,6 +1,6 @@
 {
   "name": "ci-compose",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "CI Compose - A comprehensive management tool for Oracle Cloud Infrastructure (OCI) Container Instances",
   "main": "server.js",
   "scripts": {

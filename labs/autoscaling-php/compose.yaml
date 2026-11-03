@@ -1,0 +1,20 @@
+# Both application and controller images support amd64 and arm64 under the same tag.
+# Use this same YAML for x86 and ARM; select the architecture in CI Compose.
+# One application container; CI Compose adds the controller only to the master.
+# For shared PHP + controller logs, add LogWriter from Sidecar Gallery after import.
+# Set log_file=/var/log/ci-compose/autoscaler.log and select an existing OCI log.
+services:
+  php-app:
+    image: mikarinneoracle/ci-compose-autoscaling-php:0.1.0
+    ports:
+      - "8080:8080"
+    volumes:
+      - logs:/var/log
+    environment:
+      IDLE_MS: "100"
+      # PHP application work slots per container, not controller or replica count.
+      APP_WORKERS: "1"
+      MAX_WAIT_MS: "4000"
+
+volumes:
+  logs:

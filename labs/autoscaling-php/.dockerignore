@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!*.conf
+!lab.ini
+!index.php
+!app-log.php
+!ready.json
