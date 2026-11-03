@@ -5,6 +5,7 @@ const core = require('oci-core');
 const lb = require('oci-loadbalancer');
 const nlb = require('oci-networkloadbalancer');
 const monitoring = require('oci-monitoring');
+const { MAINTENANCE_TAG, requested, paused } = require('./maintenance');
 const { GROUP_TAG, ROLE_TAG, ENDPOINT_TAG, REVISION_TAG, loadBalancerDetails } = require('./model');
 
 async function paginate(call, field) {
@@ -170,6 +171,26 @@ class OciAdapter {
     if (this.settings.loadBalancer.type === 'nlb') await this.balancer.updateNetworkLoadBalancer({ networkLoadBalancerId: id, ifMatch: etag, updateNetworkLoadBalancerDetails: { freeformTags } });
     else await this.balancer.updateLoadBalancer({ loadBalancerId: id, ifMatch: etag, updateLoadBalancerDetails: { freeformTags } });
   }
+  async maintenance(id, jobId, action) {
+    const response = this.settings.loadBalancer.type === 'nlb'
+      ? await this.balancer.getNetworkLoadBalancer({ networkLoadBalancerId: id })
+      : await this.balancer.getLoadBalancer({ loadBalancerId: id });
+    const balancer = response.networkLoadBalancer || response.loadBalancer;
+    if (balancer.compartmentId !== this.settings.compartmentId || balancer.freeformTags?.[GROUP_TAG] !== this.settings.groupId) throw new Error('Load balancer ownership changed');
+    const current = balancer.freeformTags?.[MAINTENANCE_TAG];
+    if (current && ![requested(jobId), paused(jobId)].includes(current)) throw new Error('Another operation owns load balancer maintenance');
+    if (!['begin', 'ack', 'end'].includes(action)) throw new Error('Invalid maintenance action');
+    if (action === 'ack' && !current) throw new Error('Maintenance request disappeared');
+    const next = action === 'end' ? undefined : action === 'ack' ? paused(jobId) : current || requested(jobId);
+    if (current === next) return;
+    const freeformTags = { ...balancer.freeformTags };
+    if (next) freeformTags[MAINTENANCE_TAG] = next; else delete freeformTags[MAINTENANCE_TAG];
+    const etag = this.settings.loadBalancer.type === 'nlb' ? response.etag : response.eTag;
+    if (!etag || Object.keys(freeformTags).length > 10) throw new Error('Load balancer maintenance requires an ETag and an available tag slot');
+    const request = { ifMatch: etag, retryConfiguration: common.NoRetryConfigurationDetails };
+    if (this.settings.loadBalancer.type === 'nlb') await this.balancer.updateNetworkLoadBalancer({ ...request, networkLoadBalancerId: id, updateNetworkLoadBalancerDetails: { freeformTags } });
+    else await this.balancer.updateLoadBalancer({ ...request, loadBalancerId: id, updateLoadBalancerDetails: { freeformTags } });
+  }
   async replacementTemplate(master) {
     const full = await this.getInstance(master.id);
     if (full.compartmentId !== this.settings.compartmentId || full.freeformTags?.[GROUP_TAG] !== this.settings.groupId) throw new Error('Master ownership does not match the deployment');
@@ -239,7 +260,9 @@ class OciAdapter {
     try { await this.balancer.deleteBackend({ ...address, backendName: backend.name || `${ip}:${config.backendPort}` }); }
     catch (error) { if (error.statusCode !== 404) throw error; }
   }
-  async drainBackend(id, ip) {
+  async drainBackend(id, ip) { return this.setBackendDrain(id, ip, true); }
+  async resumeBackend(id, ip) { return this.setBackendDrain(id, ip, false); }
+  async setBackendDrain(id, ip, drain) {
     const balancer = await this.getBalancer(id);
     if (balancer.compartmentId !== this.settings.compartmentId || balancer.freeformTags?.[GROUP_TAG] !== this.settings.groupId) throw new Error('Load balancer ownership does not match this deployment');
     const config = this.settings.loadBalancer;
@@ -248,11 +271,11 @@ class OciAdapter {
     const { backendSet } = await this.balancer.getBackendSet(address);
     const backend = backendSet.backends?.find(b => b.ipAddress === ip && b.port === config.backendPort);
     if (!backend) return;
-    if (config.type === 'nlb' ? backend.isDrain : backend.drain) return;
+    if (Boolean(config.type === 'nlb' ? backend.isDrain : backend.drain) === drain) return;
     await this.balancer.updateBackend({ ...address, backendName: backend.name || `${ip}:${config.backendPort}`,
       updateBackendDetails: config.type === 'nlb'
-        ? { weight: backend.weight || 1, isDrain: true, isOffline: Boolean(backend.isOffline), isBackup: Boolean(backend.isBackup) }
-        : { weight: backend.weight || 1, drain: true, offline: Boolean(backend.offline), backup: Boolean(backend.backup), ...(backend.maxConnections !== undefined ? { maxConnections: backend.maxConnections } : {}) } });
+        ? { weight: backend.weight || 1, isDrain: drain, isOffline: Boolean(backend.isOffline), isBackup: Boolean(backend.isBackup) }
+        : { weight: backend.weight || 1, drain, offline: Boolean(backend.offline), backup: Boolean(backend.backup), ...(backend.maxConnections !== undefined ? { maxConnections: backend.maxConnections } : {}) } });
   }
   async register(id, ip) {
     const config = this.settings.loadBalancer;

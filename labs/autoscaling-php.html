@@ -46,7 +46,7 @@
         <p>During the load test, open the selected log in OCI Logging or the LogWriter’s <strong>Logs</strong> view. Look for <code>SCALE_REQUESTED</code>, <code>CHILD_CREATED</code>, <code>SCALE_COMPLETE</code> and <code>RECONCILE_ERROR</code>. Entries include the group ID and timestamps. Local logs rotate at 5 MB with one backup. LogWriter tails new lines; early startup messages can precede its attachment. OCI ingestion is asynchronous and must be verified in your cloud test.</p>
     </div></section>
     <section class="card"><div class="card-body"><h2>3. Try load balancing without scaling</h2>
-        <p>Open the main page's <strong>Auto-scaling → + Add</strong> box and enable the controller. Leave <strong>Enable automatic scale-out</strong> unchecked.</p>
+        <p>Open the main page's <strong>LB and Auto-Scaling → + Add</strong> box and enable the controller. Leave <strong>Enable automatic scale-out</strong> unchecked.</p>
         <table class="table table-sm"><tbody>
             <tr><th>Controller image (added automatically to deployment)</th><td><code>mikarinneoracle/ci-sidecar-autoscaler:0.1.1</code></td></tr>
             <tr><th>Backend port</th><td><code>8080</code></td></tr>
@@ -57,11 +57,11 @@
             <tr><th>Controller IAM</th><td>Use the shared dynamic group policies from Policies Setup</td></tr>
         </tbody></table>
         <p>Save the configuration. If the PHP application is already deployed without a controller, open its details and choose <strong>Edit → Save</strong>. Review the notice and confirm: saving creates a replacement master with the controller, then deletes the original instance. Its IP may change and ephemeral data is lost. For a new deployment, use <strong>Create</strong> and review the LB/controller summary. Only the master receives <code>CIComposeAutoscaler</code>. The controller creates the LB and registers the PHP application after readiness succeeds. Wait for IAM propagation and LB provisioning.</p>
-        <p>Open the master details to see controller status and the LB OCID. The OCI Console shows the LB frontend address and backend health. Test <code>http://LB_ADDRESS/</code>. Status should become <code>LOAD_BALANCING_ONLY</code>, with exactly one replica.</p>
+        <p>Open the Load balancer row for live LB state, IP link and backend health. Test <code>http://LB_ADDRESS/</code>. With minimum 1 and automatic scale-out OFF, one master is maintained.</p>
         <p>For NLB, choose NLB and a TCP listener on port 80 with one subnet. Keep the HTTP readiness check on port 8080.</p>
     </div></section>
     <section class="card"><div class="card-body"><h2>4. Try automatic scale-out</h2>
-        <p>Create a second, separate saved configuration or group. Existing groups keep their approved settings; changing the main-page box applies to newly created masters.</p>
+        <p>Save the scaling policy in the LB and Auto-Scaling card, then apply it through master Edit → Save. Saving the card alone does not change the running controller.</p>
         <p>Enable automatic scale-out. Start with maximum 3 including the master, own HTTP probe on <code>/work</code>, threshold 350 ms, two consecutive one-minute windows, and cooldown 60 seconds. The group starts with one master. First measure the idle baseline; tune the threshold above it.</p>
         <p>Create the new master, wait for a healthy LB backend, then generate bounded traffic using Node 22 or newer:</p>
         <pre>node labs/autoscaling-php/load.js http://LB_ADDRESS/work 8 600</pre>
@@ -69,16 +69,25 @@
         <p>After sustained latency above the threshold, expect one child. It contains one Apache + PHP application, has its own private IP, and has no controller. Each copy has its own work slots, so distributing traffic reduces queueing. It joins the backend set only after readiness. The controller then waits for LB health and starts cooldown. With continuing pressure it may add another child up to the maximum.</p>
         <p>Alternatively, HTTP LB can use its native response-time metrics with a minimum request rate. NLB uses the custom HTTP probe. Missing metrics, failed probes and unhealthy members do not count as sustained load.</p>
     </div></section>
-    <section class="card"><div class="card-body"><h2>5. Check restart and control behavior</h2><ul>
-        <li>Open <strong>Actions</strong> in the master details for manual replica and group operations.</li>
-        <li>Restart the master. Its controller discovers children and the LB from OCI and resumes using the master tags. It starts a fresh response-time measurement window.</li>
-        <li>If the controller reports an authorization error, review the shared policies in <strong>Policies Setup</strong> and allow IAM changes to propagate.</li>
-        <li>Stop load generation. Replicas remain running: automatic scale-down is absent. Use <strong>Scale down</strong> to preview and delete one replica after confirmation; the master remains.</li>
-    </ul></div></section>
-    <section class="card"><div class="card-body"><h2>6. Cleanup</h2>
-        <p>Open <strong>Disable / dismantle group</strong> in master details and review the exact targets. Choose <strong>Delete LB/NLB only</strong> to remove only the balancer and disable the controller, or <strong>Dismantle group and redeploy</strong> to create a replacement without the controller and remove the balancer, replicas and original master. <strong>Cancel</strong> changes nothing.</p><p>Group dismantling retains one ordinary application deployment. Delete that replacement separately if the lab is finished. Controller IAM resources and shared networking remain and require separate cleanup after reviewing their OCIDs.</p>
+    <section class="card"><div class="card-body"><h2>5. Rolling restart: refresh images under light traffic</h2>
+        <p>Use minimum 2 instances and wait for every backend to be healthy. Upgrade the master once with <strong>Edit → Save</strong> using the latest <code>mikarinneoracle/ci-sidecar-autoscaler:0.1.1</code> containing maintenance acknowledgement. An old controller will not acknowledge the pause; no member is restarted. Cancel that preflight, upgrade and retry.</p>
+        <p>For an image-version test, use an application image/repository you own. Include a visible version field in its HTTP response. Deploy version A, then publish version B under the <em>same configured tag</em>. Keep automatic scale-out OFF (apply through Edit → Save before publishing B) to avoid replicas fetching the changed tag before this controlled test. Different image URLs/digests or environment changes require Edit → Save instead.</p>
+        <p>Keep the traffic light so one remaining instance can serve it:</p>
+        <pre>node labs/autoscaling-php/load.js http://LB_ADDRESS/work 1 600</pre>
+        <ol>
+            <li>Open the master and choose <strong>Restart group</strong>. Review the rolling-restart confirmation and targets.</li>
+            <li>In <strong>Load Balancer Details</strong>, follow pause acknowledgement, backend drain, stop/start and health. The master is processed first, then replicas individually. Other healthy backends serve traffic.</li>
+            <li>Look for <code>MAINTENANCE_PAUSED</code> and <code>MAINTENANCE_RESUMED</code> in controller logs. Scaling stays halted throughout; the controller restarts its measurement window/cooldown afterward.</li>
+            <li>Verify all backends are healthy, responses show version B on each backend IP, and CI IDs, LB address and listener are unchanged. The load generator reports response counts/errors; use the response version field to verify image contents separately.</li>
+        </ol>
+        <p>With the unmodified PHP lab image you can test restart ordering, health and IP identity, but it does not provide an application-release version field. A single-instance group has an interruption. Drain-time limits and application behavior can affect long-lived connections. OCI stop/start discards ephemeral storage; external persistent storage is required for durable data. Failures leave later members unchanged and keep scaling paused: correct the cause and use <strong>Resume update</strong>.</p>
+        <p><strong>Stop group</strong> stops the controller first, then every replica, retaining the LB. Restarting an already stopped/mixed-state group or one without an ACTIVE LB uses coordinated start/restart (replicas first, master last), rather than promising uninterrupted rolling refresh. Ordinary standalone controls keep their existing behavior.</p>
+        <p>After a load test, replicas remain running. Use <strong>Scale down to minimum</strong> in the LB modal to remove excess replicas. With automatic scale-out still ON, continued load may add capacity again.</p>
     </div></section>
-    <p class="text-muted">Troubleshooting: controller logs report reconciliation failures; verify master-only IAM, private subnet egress, readiness, backend port and LB security rules. The in-memory measurement window resets after restart; durable control and pending operation metadata are held in master tags.</p>
+    <section class="card"><div class="card-body"><h2>6. Cleanup</h2>
+        <p>To retain one ordinary application deployment, remove the saved <strong>LB and Auto-Scaling</strong> configuration and apply master <strong>Edit → Save</strong>. Wait for the standalone replacement before re-enabling corrected LB settings. To remove the entire lab group, use <strong>Delete</strong> on the master and confirm the master, replicas and LB/NLB targets. External persistent storage, IAM and networking remain.</p>
+    </div></section>
+    <p class="text-muted">Troubleshooting: review controller logs, Policies Setup, private subnet egress, readiness and port access. Master tags identify the group and deployed settings; measurement state is in controller memory and UI/job recovery is stored locally under .ci-compose/. The temporary LB maintenance marker keeps rolling restart paused across controller restarts.</p>
     <section class="card" id="compose-import"><div class="card-body"><h2>7. Docker Compose YAML for import</h2>
         <p>Copy this YAML or download it, then use <strong>Import Compose</strong> in CI Compose. The Apache + PHP application exposes port 8080 directly. The controller is added automatically to the master by CI Compose, so it is not part of the YAML.</p>
         <button type="button" class="btn btn-secondary btn-sm mb-2" onclick="copyCompose(this)">Copy YAML</button>

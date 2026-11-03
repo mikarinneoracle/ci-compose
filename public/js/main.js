@@ -312,6 +312,7 @@ let containerDetailsOpenSequence = 0;
 // Track previous container instance states to detect changes
 let previousInstanceStates = new Map(); // Map of instanceId -> lifecycleState
 let containerInstancesLoadSequence = 0;
+let pendingContainerInstancesLoad = null;
 let containerInstancesStateScope = null;
 
 // Store main page auto-reload interval ID
@@ -2192,6 +2193,20 @@ function getContainerInstancesStateScope(config) {
 
 // Load and display container instances
 async function loadContainerInstances(showSpinner = false, configOverride = null) {
+    const config = configOverride || getConfiguration();
+    const scope = JSON.stringify({ configId: configurationState.id, state: getContainerInstancesStateScope(config) });
+    // List/detail hydration may take longer than the polling interval. Join it
+    // rather than invalidating its render on every background refresh.
+    if (!showSpinner && pendingContainerInstancesLoad?.scope === scope) return pendingContainerInstancesLoad.promise;
+    const flight = { scope };
+    pendingContainerInstancesLoad = flight;
+    flight.promise = performContainerInstancesLoad(showSpinner, configOverride).finally(() => {
+        if (pendingContainerInstancesLoad === flight) pendingContainerInstancesLoad = null;
+    });
+    return flight.promise;
+}
+
+async function performContainerInstancesLoad(showSpinner = false, configOverride = null) {
     const contentDiv = document.getElementById('containerInstancesContent');
     const config = configOverride || getConfiguration();
     void refreshRollingUpdateNotice();
@@ -2276,12 +2291,12 @@ async function loadContainerInstances(showSpinner = false, configOverride = null
 
                 // Only update the display if there's a state change, if this is
                 // the first load, or if a previous request rendered an error.
-                if (hasStateChange || previousInstanceStates.size === 0 || hasVisibleLoadError) {
-                    // Update previous states
-                    previousInstanceStates = currentStates;
-                    
-                    // Display instances with VNIC details (this function will fetch VNIC info and apply filter)
-                    await displayContainerInstancesWithDetails(instancesWithDetails, loadId, config);
+                if (showSpinner || hasStateChange || previousInstanceStates.size === 0 || hasVisibleLoadError) {
+                    // Commit the cache only after the matching table was painted.
+                    // A discarded/failed render must be retried even if the next
+                    // OCI response contains exactly the same lifecycle states.
+                    const rendered = await displayContainerInstancesWithDetails(instancesWithDetails, loadId, config);
+                    if (rendered && canRender()) previousInstanceStates = currentStates;
                 }
                 // If no state change, silently skip the update to avoid unnecessary DOM manipulation
             } else {
@@ -2306,7 +2321,7 @@ async function loadContainerInstances(showSpinner = false, configOverride = null
 async function displayContainerInstancesWithDetails(instances, loadId = null, config = null) {
     const contentDiv = document.getElementById('containerInstancesContent');
     const canRender = () => loadId === null || isCurrentContainerInstancesLoad(loadId, config);
-    if (!canRender()) return;
+    if (!canRender()) return false;
     const totalMatchingInstances = instances.length;
     const hiddenDeletedCount = showDeletedCIs ? 0 : instances.filter(isDeletedContainerInstance).length;
     
@@ -2319,13 +2334,13 @@ async function displayContainerInstancesWithDetails(instances, loadId = null, co
     instancesToDisplay = instancesToDisplay.slice(0, 10);
     
     if (instancesToDisplay.length === 0) {
-        if (!canRender()) return;
+        if (!canRender()) return false;
         if (instances.length > 0 && !showDeletedCIs) {
             contentDiv.innerHTML = '<p class="text-muted">No container instances to display (deleted instances are hidden).</p>';
         } else {
             contentDiv.innerHTML = '<p class="text-muted">No container instances to display.</p>';
         }
-        return;
+        return true;
     }
     
     // Fetch instance details first to get vnicId, then fetch VNIC details for IPs
@@ -2396,7 +2411,7 @@ async function displayContainerInstancesWithDetails(instances, loadId = null, co
         }
     );
     
-    if (!canRender()) return;
+    if (!canRender()) return false;
     let html = `<p class="text-muted mb-3">Showing ${instancesWithDetails.length} of ${totalMatchingInstances} container instance(s)`;
     if (hiddenDeletedCount > 0) {
         html += ` (${hiddenDeletedCount} deleted hidden)`;
@@ -2479,7 +2494,10 @@ async function displayContainerInstancesWithDetails(instances, loadId = null, co
         
         html += '<tr style="cursor: pointer;" onclick="showContainerInstanceDetails(\'' + instance.id + '\')">';
         html += `<td>${getStateBadgeHtml(instance.lifecycleState)}</td>`;
-        html += `<td><strong>${instance.displayName || 'N/A'}</strong></td>`;
+        const groupRole = instance.freeformTags?.ciComposeGroup ? instance.freeformTags.ciComposeRole : null;
+        const roleLabel = groupRole === 'master' ? '<div class="mt-1"><span class="badge bg-info text-dark">Master</span></div>'
+            : groupRole === 'child' ? '<div class="mt-1"><span class="badge bg-secondary">Replica</span></div>' : '';
+        html += `<td><strong>${instance.displayName || 'N/A'}</strong>${roleLabel}</td>`;
         html += `<td>${ipDisplay}</td>`;
         html += `<td><small>${containersDisplay}</small></td>`;
         html += `<td>${instance.timeCreated ? new Date(instance.timeCreated).toLocaleString() : 'N/A'}</td>`;
@@ -2487,7 +2505,9 @@ async function displayContainerInstancesWithDetails(instances, loadId = null, co
     });
     
     html += '</tbody></table></div>';
-    if (canRender()) contentDiv.innerHTML = html;
+    if (!canRender()) return false;
+    contentDiv.innerHTML = html;
+    return true;
 }
 
 // Toggle function to show/hide deleted container instances
@@ -4559,19 +4579,18 @@ async function saveCIChanges(instanceId) {
         }
         
         // Confirm with user that delete/create will happen (only after validation passes)
-        const autoscalingConfirmation = editAutoscaling ? ` The replacement will include the auto-scaling controller, which will create a ${editAutoscaling.loadBalancer.type.toUpperCase()}. ${editAutoscaling.scaleOutEnabled ? 'Automatic scale-out will be enabled.' : 'Only load balancing will be enabled.'} Controller permissions come from the shared dynamic group policies in Policies Setup.` : '';
-        const boundsConfirmation = payload.autoscalingBounds ? ` Minimum ${payload.autoscalingBounds.minReplicas}, maximum ${payload.autoscalingBounds.maxReplicas} instances (including master); automatic scale-out ${payload.autoscalingBounds.scaleOutEnabled ? 'ON' : 'OFF'}; drain time ${payload.autoscalingBounds.drainSeconds}s.` : ' Current group bounds are retained.';
-        const policyConfirmation = payload.autoscalingPolicy ? ` Scaling signal: ${payload.autoscalingPolicy.signal.source}${payload.autoscalingPolicy.signal.source === 'httpProbe' ? ` on ${payload.autoscalingPolicy.signal.path}` : ''}; threshold ${payload.autoscalingPolicy.signal.thresholdMs}ms for ${payload.autoscalingPolicy.signal.consecutiveWindows} consecutive ${payload.autoscalingPolicy.signal.windowSeconds}s windows; cooldown ${payload.autoscalingPolicy.cooldownSeconds}s.` : '';
+        const autoscalingConfirmation = editAutoscaling ? ` Adds the controller and creates a ${editAutoscaling.loadBalancer.type.toUpperCase()}. ${editAutoscaling.scaleOutEnabled ? 'Automatic scale-out will be enabled.' : 'Only load balancing will be enabled.'} Set permissions in Policies Setup.` : '';
+        const boundsConfirmation = payload.autoscalingBounds ? `\nInstances: ${payload.autoscalingBounds.scaleOutEnabled ? `${payload.autoscalingBounds.minReplicas}–${payload.autoscalingBounds.maxReplicas}` : payload.autoscalingBounds.minReplicas} (including master). Auto-scale: ${payload.autoscalingBounds.scaleOutEnabled ? 'ON' : 'OFF'}. Drain: ${payload.autoscalingBounds.drainSeconds}s.\n` : '';
         const confirmation = payload.removeAutoscaling
-            ? 'This will create a standalone replacement application without the controller. After checking its readiness, CI Compose will delete the old master, all replicas and the LB/NLB. External persistent storage remains; ephemeral data will be lost. Continue?'
+            ? 'Create a standalone replacement? Once healthy, delete the old master, all replicas and the LB/NLB. External storage stays; ephemeral data is lost. Continue?'
             : editingMaster
-            ? 'This will update the master and replicas one at a time, preserving the LB. Each backend is drained before deletion and each replacement must become healthy before continuing. Saved minimum, maximum, automatic scale-out, scaling signal/probe, cooldown and drain-time settings will be applied. With automatic scale-out OFF, surplus replicas above the minimum will be deleted; otherwise replicas above the maximum will be deleted. A healthy peer is required for uninterrupted service; a single-instance group has an interruption. Connections exceeding the drain time may be interrupted. Ephemeral data will be lost. The update continues on the server if this dialog is closed. Continue?'
+            ? 'Apply a rolling update?\n\nReplace the master and replicas one at a time, waiting for healthy backends. Keep the LB and apply saved scaling settings. Remove excess replicas.\n\nIPs may change; ephemeral data is lost. Single-instance groups have downtime. Long connections may be interrupted.\n\nContinue?'
             : `Warning: This will create a replacement container instance with the same name, then delete the current instance. IP addresses may change and ephemeral data will be lost.${autoscalingConfirmation} Continue?`;
         const reviewConfigId = editConfigId;
         if (currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) return;
         const approved = editAutoscaling
             ? await confirmAutoscalingEnablement(payload, editAutoscaling)
-            : confirm(editingMaster ? confirmation.replace(' Continue?', `${boundsConfirmation}${policyConfirmation} Continue?`) : confirmation);
+            : confirm(editingMaster ? confirmation.replace('Continue?', `${boundsConfirmation}Continue?`) : confirmation);
         if (!approved || currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) {
             return;
         }
@@ -4591,7 +4610,7 @@ async function saveCIChanges(instanceId) {
         if (createData.job || createData.jobId) {
             const jobId = createData.job?.id || createData.jobId;
             exitEditMode();
-            void showRollingUpdateProgress(jobId, configurationState.id);
+            trackRollingUpdate(jobId, configurationState.id, createData.job);
             await loadContainerInstances();
             return;
         }
@@ -4633,7 +4652,7 @@ async function saveCIChanges(instanceId) {
 
 // Duplicate current Container Instance configuration into the Create CI modal
 async function duplicateContainerInstance(instanceId) {
-    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Duplicate is not yet supported for managed LB/auto-scaling groups. It will be enabled after independent-group duplication has been tested.', 'warning');
+    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Duplicate is unavailable for managed groups; planned after testing.', 'warning');
     if (!currentEditingInstance || currentEditingInstance.id !== instanceId) {
         showNotification('Error: Instance data not available for duplication', 'error');
         return;
@@ -4918,7 +4937,7 @@ async function restartContainerInstance(instanceId) {
         
         if (isDeleted && instance) {
             // Restore the deleted CI using instance data
-            if (!confirm('Are you sure you want to restore this container instance? A new instance will be created with the same configuration. Volumes will be recreated from the current configuration.')) {
+            if (!confirm('Restore this instance? A new instance uses the saved configuration and current volume definitions.')) {
                 return;
             }
             
@@ -5319,7 +5338,7 @@ async function stopContainerInstance(instanceId) {
 
 // Save to Resource Manager
 async function saveToResourceManager(instanceId) {
-    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Resource Manager export is not yet supported for managed LB/auto-scaling groups. It will be enabled after group export has been tested.', 'warning');
+    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Resource Manager export is unavailable for managed groups; planned after testing.', 'warning');
     if (!currentEditingInstance || currentEditingInstance.id !== instanceId) {
         showNotification('Error: Instance data not available', 'error');
         return;

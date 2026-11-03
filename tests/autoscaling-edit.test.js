@@ -37,7 +37,7 @@ function fixture({ enabled = true, createFails = false, deleteFails = false, app
   vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'), 'utf8'), context);
   context.recordEnablementReview = async (payload, settings) => { reviews.push({ payload, settings, mutationsBeforeReview: requests.filter(r => r.method === 'DELETE' || r.url.startsWith('/api/oci/container-instances?')).length }); return approved; };
   vm.runInContext('confirmAutoscalingEnablement = recordEnablementReview', context);
-  vm.runInContext("showRollingUpdateProgress = recordRollingProgress", context);
+  vm.runInContext("trackRollingUpdate = recordRollingProgress", context);
   vm.runInContext(saveSource, context);
   return { context, requests, notices, confirmations, reviews, panel, saveButton, run: () => vm.runInContext("saveCIChanges('old')", context) };
 }
@@ -100,12 +100,12 @@ test('master Edit Save retains group settings independently of card and omits ma
   assert.equal(create.body.autoscaling, undefined);
   assert.deepEqual(create.body.containers.map(c => c.displayName), ['php-app']);
   assert.equal(f.requests.some(r => r.url.includes('/autoscaling/validate')), false);
-  assert.match(f.confirmations[0], /update the master and replicas one at a time/);
+  assert.match(f.confirmations[0], /Replace the master and replicas one at a time/);
   assert.equal(f.reviews.length, 0);
-  assert.match(f.confirmations[0], /surplus replicas above the minimum will be deleted/);
+  assert.match(f.confirmations[0], /Remove excess replicas/);
   vm.runInContext('renderEditAutoscalingSummary()', f.context);
   assert.equal(f.panel.hidden, false);
-  assert.match(f.panel.textContent, /scaling signal\/probe, cooldown.*existing LB, networking and readiness settings are retained/);
+  assert.match(f.panel.textContent, /saved scaling settings.*LB and readiness settings stay unchanged/);
 });
 
 test('child Save is blocked before any API request', async () => {
@@ -115,7 +115,7 @@ test('child Save is blocked before any API request', async () => {
 });
 
 
-test('master Save opens server job progress and never deletes the source in the browser', async () => {
+test('master Save tracks job progress in the background and never deletes the source in the browser', async () => {
   const f = fixture({ rollingJob: true });
   f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'group', ciComposeRole: 'master' };
   await f.run();
@@ -153,7 +153,7 @@ test('changing selected configuration during enablement review cannot submit the
   assert.equal(f.saveButton.disabled,false);
 });
 
-test('master editor submits the reviewed signal/cooldown policy and includes it in confirmation', async () => {
+test('master editor submits the reviewed signal/cooldown policy with concise confirmation', async () => {
   const f = fixture({ rollingJob: true });
   f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'group', ciComposeRole: 'master' };
   const saved = f.context.configurationResources.PHP.autoscaling;
@@ -163,7 +163,7 @@ test('master editor submits the reviewed signal/cooldown policy and includes it 
   const request = f.requests.find(r => r.url.startsWith('/api/oci/container-instances?') && r.method === 'POST');
   assert.ok(request, f.notices.join('\n'));
   assert.deepEqual(request.body.autoscalingPolicy, { signal: saved.signal, cooldownSeconds: 60 });
-  assert.match(f.confirmations.at(-1), /httpProbe on \/work; threshold 350ms for 2 consecutive 60s windows; cooldown 60s/);
+  assert.match(f.confirmations.at(-1), /Instances: 2–4 \(including master\)\. Auto-scale: ON/);
   assert.equal(request.body.autoscalingBounds.minReplicas, 2);
   assert.equal(f.requests.some(r => r.method === 'DELETE'), false);
 });

@@ -1,9 +1,11 @@
 'use strict';
 const { GROUP_TAG, ROLE_TAG } = require('./model');
+const { executeRollingRestart } = require('./rolling-restart');
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 
 // No CI metadata or LB writes. Desired power states make lost responses resumable.
 async function executeGroupPower(engine, job, adapter) {
+  if (job.restartMode === 'rolling') return executeRollingRestart(engine, job, adapter);
   const settings = job.plan.settings;
   job.powerSteps ||= {}; engine.persist(job);
   const read = async (id, role) => {

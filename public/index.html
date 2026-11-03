@@ -194,8 +194,8 @@
                                 <div class="modal-header bg-success text-white"><h5 class="modal-title" id="autoscalingSettingsTitle">Auto-scaling</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button></div>
                                 <div class="modal-body"><form id="autoscalingSettingsForm">
                                             <div class="alert alert-info small" role="note">
-                                                <p><strong>Applying these settings:</strong> For an existing deployment without an auto-scaling controller, save this configuration, open the deployment's details and choose <strong>Edit → Save</strong>. Saving redeploys it with the controller; the controller creates the LB/NLB. Existing auto-scaling groups keep their current settings.</p>
-                                                <p class="mb-0"><strong>Network responsibility:</strong> Network configuration, including required security rules and port access, is your responsibility. CI Compose does not configure networks or open ports.</p>
+                                                <p><strong>Applying these settings:</strong> Save here, then use master <strong>Edit → Save</strong> to apply scaling settings. Initial enablement adds the controller and creates the LB/NLB.</p>
+                                                <p class="mb-0"><strong>Network responsibility:</strong> Configure networking and port access yourself. CI Compose does not open ports.</p>
                                             </div>
                                             <!-- Autoscaling is opt-in and runs only in the master. -->
                                             <div class="mb-4 border rounded p-3">
@@ -203,7 +203,7 @@
                                                     <input class="form-check-input" type="checkbox" id="asEnabled" onchange="toggleAutoscalingForm()">
                                                     <label class="form-check-label fw-bold" for="asEnabled">Enable auto-scaling using OCI Load Balancer</label>
                                                 </div>
-                                                <p class="text-muted small">An OCI Load Balancer or Network Load Balancer will be created automatically. The minimum instance count is created without waiting for load; automatic scale-out is optional. For an existing group, apply saved instance bounds and drain time through master Edit → Save.</p>
+                                                <p class="text-muted small">Creates a managed LB/NLB and the minimum instances. Automatic scale-out is optional. Apply changes with master Edit → Save.</p>
                                                 <fieldset id="autoscalingFields" disabled hidden>
                                                     <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="asScaleOut" onchange="confirmAutomaticScaleOut()"><label class="form-check-label" for="asScaleOut">Enable automatic scale-out</label></div>
                                                     <div class="row g-3">

@@ -104,7 +104,7 @@ function renderDeploymentBalancers() {
 function asValue(id) { return document.getElementById(id).value.trim(); }
 function confirmAutomaticScaleOut() {
     const checkbox = document.getElementById('asScaleOut');
-    if (checkbox.checked && !confirm('Enable automatic scale-out? New replicas pull the configured images when they are created. If an image tag has been republished, new replicas may run a different version from the master or existing replicas. Keep tags unchanged while automatic scale-out is enabled, or use immutable image digests. Image-version consistency is your responsibility. Continue?')) checkbox.checked = false;
+    if (checkbox.checked && !confirm('Enable automatic scale-out? Republished tags can give new replicas a different version from the master. Keep tags unchanged or use immutable image digests.')) checkbox.checked = false;
     toggleAutoscalingForm();
 }
 function toggleAutoscalingForm() {
@@ -348,11 +348,12 @@ async function runGroupOperation(instanceId, kind) {
         if (!preview.ok) throw new Error(data.error || 'Could not review the group');
         const plan = data.plan;
         const names = plan.children.map(child => child.name).join(', ') || 'none';
+        const targets = `Replicas (${plan.children.length}): ${names}`;
         const text = kind === 'delete'
-            ? `Delete the entire deployment group "${plan.master.name}"?\nMaster: ${plan.master.name}\nReplicas (${plan.children.length}): ${names}\n${plan.balancer ? `${plan.balancer.type.toUpperCase()}: ${plan.balancer.id}` : 'No LB/NLB found.'}\nAll group members and the LB/NLB will be deleted. Ephemeral data will be lost. External persistent storage and the saved project configuration will remain.`
+            ? `Delete the entire deployment group "${plan.master.name}"?\n${targets}\n${plan.balancer ? `${plan.balancer.type.toUpperCase()}: ${plan.balancer.id}` : 'No LB/NLB found.'}\nMaster, replicas and LB/NLB are deleted. Ephemeral data is lost; external storage and saved settings stay.`
             : ['stop', 'restart'].includes(kind)
-            ? `${kind === 'stop' ? 'Stop' : 'Restart'} the entire deployment group \"${plan.master.name}\"?\nMaster: ${plan.master.name}\nReplicas (${plan.children.length}): ${names}\nThe controller is stopped first. ${kind === 'restart' ? 'Replicas are stopped and started one at a time; the master starts last. Mutable image tags may pull updated images.' : 'All replicas are then stopped. Use Restart group to start the group again.'} Service may be interrupted. The LB/NLB, backend configuration, instance IDs and group settings are retained.`
-            : `Scale down "${plan.master.name}" to its deployed minimum of ${plan.minimum} instances, including the master?\nDelete replicas (${plan.children.length}): ${names}\nThe master and LB/NLB will remain. Ephemeral replica data will be lost. Automatic scaling may add capacity again if load remains high.`;
+            ? `${kind === 'stop' ? 'Stop' : 'Restart'} the entire deployment group "${plan.master.name}"?\n${targets}\n${kind === 'restart' && plan.restartMode === 'rolling' ? 'Scaling pauses. Members restart one at a time after drain and health checks. LB and instance IDs stay.\nEphemeral data is lost. Single-instance groups have downtime; images may update.' : kind === 'stop' ? 'Controller stops first, then replicas. LB and instance IDs stay.\nEphemeral data is lost. Use Restart group to start again.' : 'Controller stops first; replicas start before the master. LB and instance IDs stay.\nEphemeral data is lost. Service may stop; images may update.'}`
+            : `Scale down "${plan.master.name}" to ${plan.minimum} instances (including master)?\nDelete ${plan.children.length} replicas: ${names}\nMaster and LB stay. Ephemeral data is lost. Auto-scaling may grow the group again.`;
         if (!confirm(text) || configurationState.id !== configId) return;
         const response = await fetch(buildOCIUrl(`${path}/operations`, { configId }), {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -360,7 +361,7 @@ async function runGroupOperation(instanceId, kind) {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Group operation failed');
-        await showRollingUpdateProgress(result.job.id, configId);
+        trackRollingUpdate(result.job.id, configId, result.job);
     } catch (error) { showNotification(error.message, 'error'); }
 }
 
@@ -383,7 +384,7 @@ async function deleteAutoscalingConfiguration() {
     const name = getConfiguration().projectName;
     const previous = configurationResources[name];
     if (!previous?.autoscaling) return;
-    if (!confirm('Remove the saved auto-scaling configuration? Running deployments remain unchanged until master Edit → Save. Saving then creates a standalone application and removes the controller, all replicas and the LB/NLB.')) return;
+    if (!confirm('Remove saved LB/auto-scaling settings? Running deployments stay unchanged. Master Edit → Save returns to standalone and removes replicas, controller and LB/NLB.')) return;
     configurationResources[name] = { ...previous };
     delete configurationResources[name].autoscaling;
     configurationResources[name].removeAutoscaling = true;
@@ -396,7 +397,7 @@ async function deleteAutoscalingConfiguration() {
     }
     renderAutoscalingCard();
     renderCreateAutoscalingSummary();
-    showNotification('Auto-scaling configuration removed. Use master Edit → Save to apply the change.', 'success');
+    showNotification('Settings removed. Apply with master Edit → Save.', 'success');
 }
 function renderEditAutoscalingSummary() {
     const enablement = !currentEditingInstance?.freeformTags?.ciComposeGroup && Boolean(configurationResources[getConfiguration().projectName]?.autoscaling?.enabled);
@@ -407,16 +408,16 @@ function renderEditAutoscalingSummary() {
     if (currentEditingInstance?.freeformTags?.ciComposeGroup && ['master', 'retired'].includes(currentEditingInstance.freeformTags.ciComposeRole)) {
         if (configurationResources[getConfiguration().projectName]?.removeAutoscaling) {
             panel.hidden = false;
-            panel.textContent = 'Saving creates a standalone application without the controller. Once it is ready, the old master, all replicas and the LB/NLB are deleted. External persistent storage remains; ephemeral data will be lost.';
+            panel.textContent = 'Save creates a standalone replacement, then deletes the old master, all replicas and LB/NLB. External storage stays; ephemeral data will be lost.';
             return;
         }
         panel.hidden = false;
-        panel.textContent = 'Save performs a rolling update: the master is replaced first, then replicas one at a time. Each replacement must pass LB readiness checks before continuing. Saved minimum, maximum, automatic scale-out, scaling signal/probe, cooldown and drain-time settings apply through this Save; existing LB, networking and readiness settings are retained. With automatic scale-out OFF, the group is resized to the saved minimum. Surplus replicas are removed. At least one healthy peer is required for uninterrupted service; a single-instance group has an interruption. IP addresses may change and ephemeral data will be lost.';
+        panel.textContent = 'Save rolls out saved scaling settings one member at a time, waiting for healthy backends. LB and readiness settings stay unchanged; excess replicas are removed. Single-instance groups have downtime. IPs may change and ephemeral data will be lost.';
         return;
     }
     const settings = configurationResources[getConfiguration().projectName]?.autoscaling;
     panel.hidden = !settings?.enabled;
-    panel.textContent = settings?.enabled ? `Auto-scaling is enabled in the Auto-scaling card. Choose Next > to review the replacement and its automatically added controller before saving. The controller will create a ${settings.loadBalancer.type.toUpperCase()} and register the application on port ${settings.loadBalancer.backendPort}. ${settings.scaleOutEnabled ? 'Automatic scale-out will be enabled.' : 'Automatic scale-out is disabled; only load balancing will be enabled.'} The instance IP may change and ephemeral data will be lost.` : '';
+    panel.textContent = settings?.enabled ? `Choose Next > to review the automatically added controller and new ${settings.loadBalancer.type.toUpperCase()} on port ${settings.loadBalancer.backendPort}. IPs may change and ephemeral data will be lost.` : '';
 }
 async function reviewEditedAutoscaling(payload) {
     const input = configurationResources[getConfiguration().projectName]?.autoscaling;
@@ -512,7 +513,7 @@ async function saveAutoscalingSettings() {
         catch (error) { configurationResources[name] = previous; throw error; }
         bootstrap.Modal.getInstance(document.getElementById('autoscalingSettingsModal')).hide();
         renderAutoscalingCard(); renderCreateAutoscalingSummary();
-        showNotification('Configuration saved. For an existing deployment without a controller, use Edit → Save to apply it.', 'success');
+        showNotification('Settings saved. Apply with master Edit → Save.', 'success');
     } catch (error) { showNotification(error.message, 'error'); }
 }
 
@@ -557,7 +558,7 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
     const panel = document.getElementById('loadBalancerOperationProgress');
     if (!panel) return;
     panel.hidden = false;
-    panel.querySelector('[data-operation-title]').textContent = ({ delete: 'Delete deployment group', scaleDown: 'Scale down to minimum', detach: 'Remove auto-scaling group', stop: 'Stop deployment group', restart: 'Restart deployment group' })[job.kind] || 'Rolling update';
+    panel.querySelector('[data-operation-title]').textContent = job.restartMode === 'rolling' ? 'Rolling restart' : ({ delete: 'Delete deployment group', scaleDown: 'Scale down to minimum', detach: 'Remove auto-scaling group', stop: 'Stop deployment group', restart: 'Restart deployment group' })[job.kind] || 'Rolling update';
     panel.querySelector('[data-phase]').textContent = job.message;
     panel.querySelector('[data-count]').textContent = `${job.completed} / ${job.total} steps complete`;
     const progress = panel.querySelector('progress'); progress.max = job.total; progress.value = job.completed;
@@ -577,7 +578,7 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
     cancel.hidden = !job.canCancel;
     cancel.onclick = async event => {
         if (loadBalancerModalContext !== context || context.scope !== autoscalingCardLinkScope()) return;
-        if (!confirm('Cancel this update? No resources have been changed. Review the configuration, then use master Edit → Save to start a new operation.')) return;
+        if (!confirm(job.restartMode === 'rolling' ? 'Cancel rolling restart? No members were restarted. Scaling may resume.' : 'Cancel update? No resources changed. Review settings, then use master Edit → Save.')) return;
         event.target.disabled = true;
         try {
             const response = await fetch(buildOCIUrl(`/api/autoscaling/rolling-updates/${encodeURIComponent(job.id)}/cancel`, { configId }), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -605,6 +606,13 @@ function renderRollingNotice(job, configId, scope = autoscalingCardLinkScope()) 
     if (configurationState.id !== configId || scope !== autoscalingCardLinkScope()) return;
     rememberRollingJob(job, configId, scope); renderDeploymentBalancers();
 
+}
+// Starting an operation updates status in the background; only a row click opens the LB modal.
+function trackRollingUpdate(jobId, configId, job = null) {
+    if (configurationState.id !== configId) return;
+    const scope = autoscalingCardLinkScope();
+    if (job) renderRollingNotice(job, configId, scope);
+    monitorRollingUpdate(jobId, configId, scope);
 }
 function monitorRollingUpdate(jobId, configId, scope = autoscalingCardLinkScope()) {
     const key = `${configId}:${jobId}:${scope}`;

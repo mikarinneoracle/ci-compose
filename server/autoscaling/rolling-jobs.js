@@ -10,8 +10,10 @@ function conflict(message) { const error = new Error(message); error.statusCode 
 const live = instance => !['DELETED', 'DELETING'].includes(instance.lifecycleState);
 const finished = job => ['complete', 'cancelled'].includes(job.status);
 // Rolling preflight only reads OCI. Its persisted completion precedes every cloud write.
-const canCancel = job => job.version === 2 && !job.kind && job.status === 'failed' &&
-  !job.preflightDone && !job.originalDeleted && !job.replacementId && !job.bootstrap && !job.completed;
+const canCancel = job => job.version === 2 && job.status === 'failed' && (
+  !job.kind && !job.preflightDone && !job.originalDeleted && !job.replacementId && !job.bootstrap && !job.completed ||
+  job.kind === 'restart' && job.restartMode === 'rolling' && !job.releaseRequested &&
+    !Object.values(job.restartSteps || {}).some(step => step.drainRequested || step.stopRequested || step.startRequested || step.done));
 
 // Payloads can contain application environment variables. They stay in private local files,
 // never in OCI tags, status responses or logs. Checkpoints precede destructive actions.
@@ -37,6 +39,7 @@ class RollingJobs {
   }
   public(job) {
     return { id: job.id, kind: job.kind || 'rolling', status: job.status, phase: job.phase, message: job.message, error: job.error || null,
+      restartMode: job.restartMode || null,
       sourceMasterId: job.sourceMasterId, replacementId: job.replacementId || null, canCancel: canCancel(job),
       groupId: job.plan.settings.groupId, deploymentName: job.deploymentName || job.plan.master?.displayName || job.sourceMasterId,
       settings: { loadBalancer: job.plan.settings.loadBalancer, health: job.plan.settings.health },
@@ -86,7 +89,7 @@ class RollingJobs {
     const job = { version: 2, id, kind, configId: context.configuration.id, requestConfig: context.requestConfig,
       deploymentName: context.master.displayName,
       plan: { settings: context.settings, details }, sourceMasterId: context.master.id,
-      targets: summary.children, balancerId: summary.balancer?.id || null,
+      targets: summary.children, restartMode: summary.restartMode, balancerId: summary.balancer?.id || null,
       target: ['stop', 'restart'].includes(kind) ? summary.children.length + 1 : kind === 'scaleDown' ? context.settings.minReplicas : kind === 'detach' ? 1 : 0,
       status: 'running', phase: 'preflight', message: kind === 'stop' ? 'Stopping the deployment group' : kind === 'restart' ? 'Restarting the deployment group' : kind === 'delete' ? 'Deleting the deployment group' : kind === 'detach' ? 'Replacing the group with a standalone application' : 'Scaling down to the deployed minimum',
       createdAt: this.clock(), completed: 0, total: summary.children.length + (kind === 'scaleDown' ? 0 : ['stop', 'restart'].includes(kind) ? 1 : 2), events: [] };
@@ -94,7 +97,7 @@ class RollingJobs {
   }
   retry(id, configId) {
     const job = this.jobs.get(id); this.get(id, configId);
-    if (job.status !== 'failed') conflict('Only a failed rolling update can be resumed');
+    if (job.status !== 'failed' || this.running.has(id)) conflict('Only a failed rolling update that is not already running can be resumed');
     if (job.version !== 2) conflict('Finish reconciling the legacy rolling update before starting a new update');
     // A definitive service rejection may be repaired. Never change a create token
     // for an ambiguous response or before checking for an already created instance.
@@ -104,9 +107,22 @@ class RollingJobs {
   cancel(id, configId) {
     const job = this.jobs.get(id); this.get(id, configId);
     if (!canCancel(job) || this.running.has(id)) conflict('Only a failed update stopped before any resource changes can be cancelled. Resume this operation instead.');
+    if (job.kind === 'restart') return this.cancelRestart(job);
     job.status = 'cancelled'; job.phase = 'cancelled'; delete job.error;
     job.message = 'Update cancelled before any resource changes. Review the configuration, then use master Edit → Save.';
     job.plan.details = null; this.persist(job); return this.public(job);
+  }
+  async cancelRestart(job) {
+    // Reserve cancellation while clearing the owned pause marker. No member has
+    // been drained/restarted; only the controller's maintenance request is undone.
+    this.running.add(job.id);
+    try {
+      const { adapter } = await this.createContext(job);
+      await adapter.maintenance(job.balancerId, job.id, 'end');
+      job.status = 'cancelled'; job.phase = 'cancelled'; delete job.error;
+      job.message = 'Rolling restart cancelled before any member restart. Automatic scaling may resume; review the controller image before retrying.';
+      job.plan.details = null; this.persist(job); return this.public(job);
+    } finally { this.running.delete(job.id); }
   }
   progress(job, phase, message, current) {
     job.phase = phase; job.message = message; job.current = current || null;

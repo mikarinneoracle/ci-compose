@@ -128,6 +128,18 @@ sovellusasetukset. Palvelin jatkaa työtä, vaikka modaali suljetaan; avaa se
 uudelleen painamalla **Load balancer** -riviä. Tämä on erillinen hyväksymistesti,
 ei vielä todennettu katkeamaton OCI-päivitys. Katso [rolling update -ohje](../../docs/ROLLING_UPDATES.md).
 
+## Rolling restart -testi: saman imagen tagin päivitys
+
+1. Aseta minimiksi vähintään `2` ja odota kaikkien backendien terveyttä. Ota päivitetty controller `mikarinneoracle/ci-sidecar-autoscaler:0.1.1` kerran käyttöön masterin **Edit → Save** -polulla. Se sisältää skaalauksen huoltokuittauksen.
+2. Jos testaat versionvaihtoa, käytä omaa sovellusimagea ja rekisterirepositoriota. Lisää vastaukseen näkyvä versionumero. Deployaa ensin versio A ja julkaise sitten versio B samalla käytössä olevalla tagilla. Kytke automaattinen scale-out OFF ja ota se käyttöön Edit → Save -polulla ennen B:n julkaisemista, jotta uusi replika ei hae versiota etukäteen. Älä muuta image-URL:ää, tagia/digestiä tai ENV-asetuksia tässä testissä: niiden muuttamiseen käytetään Edit → Save -polkua.
+3. Käynnistä kevyt kuorma: `node labs/autoscaling-php/load.js http://LB_ADDRESS/work 1 600`. Yhden jäljelle jäävän instanssin pitää pystyä palvelemaan kuorma.
+4. Valitse masterilta **Restart group**. LB:n huoltomerkintä pyytää controlleria pysäyttämään skaalauksen, ja työ odottaa kuittauksen ennen ensimmäistä drainia. Master ja replikat käsitellään yksi kerrallaan: drain, drain-aika, stop/start, drainin poisto ja backendin terveystarkistus. Controller pysyy tauolla myös oman restarttinsa jälkeen.
+5. Seuraa LB-modaalista etenemistä ja controller-lokista `MAINTENANCE_PAUSED` / `MAINTENANCE_RESUMED`. Varmista kaikkien backendien version B vastaukset, terveet backendit ja samat CI-tunnisteet sekä LB:n osoite/listener. `load.js` näyttää virheet ja IP-jakauman; sovelluksen versionumero tarkistetaan erikseen.
+
+Muuttamattomalla PHP-labi-imagella voit testata restartin järjestyksen ja backendien terveyden, mutta vastauksessa ei ole erillistä sovellusrelease-kenttää. Vain imagen sisältö saman tagin takana voi päivittyä tässä polussa; eri imageviittaus tai ENV vaatii Edit → Save -rollauksen. OCI stop/start hävittää ephemeral-levyn datan. Yhden instanssin ryhmässä on katko, eikä pitkien yhteyksien säilymistä luvata drain-ajan yli.
+
+Epäonnistuminen jättää skaalauksen tauolle: korjaa syy ja valitse **Resume update**. Jos vanha controller ei kuittaa taukoa, yhtäkään jäsentä ei muuteta; peru operaatio, päivitä controller Edit → Save -polulla ja yritä uudelleen. **Stop group** säilyttää controller-ensin-pysäytyksen. Jo pysäytetyn tai osittain pysäytetyn ryhmän Restart käynnistää replikat ennen masteria; siinä ei luvata katkottomuutta.
+
 ### Backend-IP-tunniste, 2026-11-03
 
 `0.1.0` päivitetty Docker Hubiin: `sha256:401fd385f8993861f3a701aeaba5d754e6909d5776b622b976db81f663538a43`.

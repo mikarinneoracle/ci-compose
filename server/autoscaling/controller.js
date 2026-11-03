@@ -2,6 +2,7 @@
 const { randomUUID, createHash } = require('node:crypto');
 const { GROUP_TAG, ROLE_TAG, OP_TAG, ENDPOINT_TAG, childFromMaster, nextName } = require('./model');
 const { operationToken } = require('./runtime-state');
+const { MAINTENANCE_TAG, parseMaintenance } = require('./maintenance');
 
 class Controller {
   constructor({ settings, adapter, store, clock = () => Date.now(), logger = console, random = Math.random }) {
@@ -79,6 +80,18 @@ class Controller {
       state.status = 'LB_DISCOVERY'; await save(); return;
     }
     if (balancer.compartmentId !== config.compartmentId) throw new Error('Load balancer is outside the selected compartment');
+    if (config.stateMode === 'runtime' && balancer.freeformTags?.[MAINTENANCE_TAG]) {
+      if (balancer.freeformTags?.[GROUP_TAG] !== config.groupId) throw new Error('Maintenance balancer ownership changed');
+      const maintenance = parseMaintenance(balancer.freeformTags[MAINTENANCE_TAG]);
+      if (!maintenance) throw new Error('Invalid load balancer maintenance marker');
+      if (maintenance.phase === 'requested') await adapter.maintenance(state.loadBalancerId, maintenance.jobId, 'ack');
+      if (state.status !== 'MAINTENANCE') this.record(state, now, 'MAINTENANCE_PAUSED', 'Automatic scaling paused for rolling restart');
+      state.status = 'MAINTENANCE'; state.signal = { windows: 0, samples: [] }; await save(); return;
+    }
+    if (state.status === 'MAINTENANCE') {
+      this.record(state, now, 'MAINTENANCE_RESUMED', 'Rolling restart finished; automatic scaling resumes after cooldown');
+      state.lastScaleAt = now; state.signal = { windows: 0, samples: [] };
+    }
     delete state.lbOperation;
     state.loadBalancerAddress = (balancer.ipAddresses || []).map(ip => ip.ipAddress).filter(Boolean).join(', ');
     if (balancer.lifecycleState !== 'ACTIVE') { state.status = 'LB_STARTING'; await save(); return; }

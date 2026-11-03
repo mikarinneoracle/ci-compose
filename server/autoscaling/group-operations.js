@@ -25,6 +25,7 @@ async function operationPlan({ settings, adapter, master, configuration }, kind)
   const targets = kind === 'delete' || power ? children : children.slice(0, members.length - settings.minReplicas);
   const summary = { kind, groupId: settings.groupId, master: { id: master.id, name: master.displayName }, minimum: settings.minReplicas,
     balancer: balancer ? { id: balancer.id, type: settings.loadBalancer.type } : null,
+    ...(kind === 'restart' ? { restartMode: members.every(i => i.lifecycleState === 'ACTIVE') && balancer?.lifecycleState === 'ACTIVE' ? 'rolling' : 'power' } : {}),
     children: targets.map(i => ({ id: i.id, name: i.displayName })) };
   summary.token = hash({ summary, members: members.map(i => [i.id, i.lifecycleState]).sort(), revision: configuration.revision });
   return summary;

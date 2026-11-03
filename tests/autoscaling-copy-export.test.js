@@ -21,8 +21,8 @@ test('managed masters, LB-only masters, retired masters and replicas cannot dupl
     vm.runInContext(duplicate + '\n' + exportAction, context);
     await vm.runInContext("duplicateContainerInstance('managed'); saveToResourceManager('managed')", context);
     assert.equal(notices.length, 2);
-    assert.match(notices[0].message, /Duplicate is not yet supported.*after.*tested/);
-    assert.match(notices[1].message, /Resource Manager export is not yet supported.*after.*tested/);
+    assert.match(notices[0].message, /Duplicate is unavailable.*after testing/);
+    assert.match(notices[1].message, /Resource Manager export is unavailable.*after testing/);
     assert.ok(notices.every(n => n.kind === 'warning'));
   }
 });

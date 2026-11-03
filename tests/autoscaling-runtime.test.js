@@ -113,3 +113,27 @@ test('runtime controller yields to backend drain and retains expanded network se
   await controller.reconcile(); assert.equal(f.creates.length, 1);
   assert.deepEqual(f.creates[0].details.vnics[0].nsgIds, ['approved-nsg']);
 });
+
+test('runtime controller acknowledges rolling maintenance before any reconciliation or scaling writes and stays paused across process restart', async () => {
+  const { MAINTENANCE_TAG, requested, paused } = require('../server/autoscaling/maintenance');
+  const f = fixture(); f.settings.minReplicas = 1; f.settings.scaleOutEnabled = true;
+  const jobId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  const lb = { id:'lb', compartmentId:'compartment', lifecycleState:'ACTIVE', freeformTags:{ciComposeGroup:f.settings.groupId,[MAINTENANCE_TAG]:requested(jobId)} };
+  let acknowledgements = 0; const messages = [];
+  f.adapter.getBalancer = async () => structuredClone(lb);
+  f.adapter.maintenance = async (id, job, action) => { assert.equal(id,'lb');assert.equal(job,jobId);assert.equal(action,'ack');lb.freeformTags[MAINTENANCE_TAG]=paused(job);acknowledgements++; };
+  const before = JSON.stringify(f.master);
+  const run = async store => {
+    const controller = new Controller({settings:f.settings,adapter:f.adapter,store,clock:()=>1000000,logger:{info:line=>messages.push(JSON.parse(line))}});
+    await controller.reconcile(); await controller.reconcile();
+    assert.equal((await store.read()).data.status,'MAINTENANCE');
+    return controller;
+  };
+  await run(f.store);
+  const restartedStore = new RuntimeState(f.adapter,f.settings,()=>1000000);
+  const restarted = await run(restartedStore);
+  assert.equal(acknowledgements,1);assert.equal(f.registered.size,0);assert.equal(f.creates.length,0);assert.equal(JSON.stringify(f.master),before);
+  delete lb.freeformTags[MAINTENANCE_TAG];await restarted.reconcile();
+  assert.ok(messages.some(m=>m.type==='MAINTENANCE_PAUSED'));assert.ok(messages.some(m=>m.type==='MAINTENANCE_RESUMED'));
+  assert.equal(f.creates.length,0);
+});

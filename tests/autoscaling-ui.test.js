@@ -51,7 +51,7 @@ test('deleting card configuration preserves other resources, supports Cancel and
     let saves = 0; const notices = []; const panels = {};
     const context = vm.createContext({ getStateBadgeHtml,
       configurationState:{id:'selected'}, configurationResources: { PHP: previous }, getConfiguration: () => ({ projectName: 'PHP' }),
-      confirm: text => { assert.match(text, /Running deployments remain unchanged until master Edit → Save/); return mode !== 'cancel'; },
+      confirm: text => { assert.match(text, /Running deployments stay unchanged.*Master Edit → Save/); return mode !== 'cancel'; },
       persistSharedConfiguration: async () => { saves++; if (mode === 'failure') throw new Error('revision conflict'); },
       showNotification: text => notices.push(text),
       document: { getElementById: id => panels[id] ||= {} }
@@ -80,7 +80,7 @@ test('group Delete previews all targets, Cancel is read-only, and confirmation q
     });
     vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'),'utf8'),context);
     context.recordProgress=async(id,scope)=>progress.push([id,scope]);
-    vm.runInContext('showRollingUpdateProgress = recordProgress',context);
+    vm.runInContext('trackRollingUpdate = recordProgress',context);
     await vm.runInContext("runGroupOperation('master','delete')",context);
     assert.match(confirmations[0],/entire deployment group/);assert.match(confirmations[0],/PHP 2 auto-scaled 1/);assert.match(confirmations[0],/lb-id/);
     assert.equal(requests.length,approved?2:1);

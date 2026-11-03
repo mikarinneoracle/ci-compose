@@ -38,7 +38,7 @@ function fixture(t, { stopped = false, balancer = true } = {}) {
   const jobs = new RollingJobs(options);
   return { settings, instances, events, context, adapter, options, jobs, lb,
     lose: value => { lost = value; }, healthy: value => { health = value; }, late: () => { late = true; },
-    async start(kind) { const plan = await operationPlan(context, kind); return jobs.startOperation(context, kind, plan); } };
+    async start(kind) { const plan = await operationPlan(context, kind); delete plan.restartMode; return jobs.startOperation(context, kind, plan); } };
 }
 
 test('Stop group stops controller first, captures late children, and preserves all IDs/tags and LB state', async t => {

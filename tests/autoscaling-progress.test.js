@@ -129,3 +129,17 @@ test('failed preflight offers scoped cancellation and removes stopped progress w
   assert.equal(vm.runInContext("renderBalancerOperationBadge({status:'cancelled'})", f.context), '');
   assert.equal(notices.length, 1);
 });
+
+
+test('starting an operation tracks the row badge and refreshes instances without opening any modal', async () => {
+  const f = fixture(); f.context.startedJob = f.job();
+  vm.runInContext("trackRollingUpdate('job', 'selected', startedJob)", f.context);
+  await settle();
+  assert.deepEqual(f.shown, []);
+  assert.equal(f.elements.get('loadBalancerOperationProgress').hidden, true);
+  assert.ok(f.elements.get('deploymentLoadBalancerContent').innerHTML.includes('Health check') || f.elements.get('deploymentLoadBalancerContent').innerHTML.includes('Updating'));
+  assert.ok(f.reloads() > 0);
+  assert.ok(f.timers.length > 0);
+  await f.open(); await settle();
+  assert.deepEqual(f.shown, ['loadBalancerModal']);
+});

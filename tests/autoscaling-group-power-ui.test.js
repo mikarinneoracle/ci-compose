@@ -43,14 +43,28 @@ test('power confirmation previews the whole group and retains LB; Cancel sends n
       fetch:async(url,options={})=>{requests.push({url,options});return {ok:true,json:async()=>options.method==='POST'?{job:{id:'power'}}:{plan:{master:{name:'PHP 3'},children:[{id:'child',name:'replica'}],token:'reviewed'}}};}
     });
     vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'),'utf8'),context);
-    context.progress = async(id,cid)=>progress.push([id,cid]); vm.runInContext('showRollingUpdateProgress = progress',context);
+    context.progress = async(id,cid)=>progress.push([id,cid]); vm.runInContext('trackRollingUpdate = progress',context);
     await vm.runInContext(`runGroupOperation('master','${kind}')`,context);
     assert.match(confirmations[0],/entire deployment group/); assert.match(confirmations[0],/replica/);
-    assert.match(confirmations[0],/LB\/NLB, backend configuration, instance IDs and group settings are retained/);
+    assert.match(confirmations[0],/LB and instance IDs stay/);
     assert.equal(requests.length, approved ? 2 : 1);
     if (approved) {
       assert.deepEqual(JSON.parse(requests[1].options.body),{kind,confirm:true,planToken:'reviewed'});
       assert.deepEqual(progress,[['power','selected']]);
     }
   }
+});
+
+
+test('active group confirmation describes rolling drain/health and paused scaling instead of stopping the whole group first', async () => {
+  const confirmations = [];
+  const context = vm.createContext({ configurationState:{id:'selected'}, buildOCIUrl:path=>path,
+    confirm:text=>{confirmations.push(text);return false;}, showNotification:text=>assert.fail(text),
+    fetch:async()=>({ok:true,json:async()=>({plan:{restartMode:'rolling',master:{name:'master'},children:[],token:'reviewed'}})})
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'),'utf8'),context);
+  await vm.runInContext("runGroupOperation('master','restart')",context);
+  assert.match(confirmations[0],/Scaling pauses/);
+  assert.match(confirmations[0],/Members restart one at a time after drain and health checks/);
+  assert.doesNotMatch(confirmations[0],/controller is stopped first/);
 });
