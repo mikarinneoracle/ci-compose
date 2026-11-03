@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="Boost-your-OCI-container-workflow-100.png" alt="CI Compose workflow banner with Codex Skills" width="100%">
+  <img src="Boost-your-OCI-container-workflow-2.0-beta.jpeg" alt="CI Compose 2.0 BETA — OCI load balancing, auto-scaling and container workflows" width="100%">
 </div>
 
 # CI Compose 2.0 BETA
@@ -19,9 +19,9 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 - Mount OCI File Storage Service (FSS) exports into Container Instances as shared file systems
 - View container logs (using OCI Logging sidecar) and instance details
 - Edit, restart, stop, and delete container instances
-- Duplicate container instances to quickly create new instances with the same configuration (name is automatically incremented)
+- Duplicate standalone container instances with the same configuration (name is automatically incremented); managed-group duplication is planned but disabled in this beta
 - Restore deleted container instances with the same configuration (volumes and subnet are recreated from current configuration)
-- Export Container Instances configurations to OCI Resource Manager (Terraform)
+- Export standalone Container Instance configurations to OCI Resource Manager (Terraform); managed-group export is planned but disabled in this beta
 - Import Docker Compose YAML files to quickly set up Container Instances
 - CI/CD integration: Export to OCI Resource Manager for automated deployments using OCI CLI
 - Use the repository-scoped Codex Skills workflow for selected-configuration REST operations that stay visible in the UI
@@ -48,6 +48,12 @@ The [`mikarinneoracle/ci-sidecar-autoscaler:0.1.1`](https://hub.docker.com/r/mik
 For the own HTTP probe signal, the controller probes each healthy backend directly about every ten seconds. It averages response times across the configured time window. The threshold must be exceeded for the configured number of consecutive windows before one replica is added. The controller waits for readiness and LB health, then observes the cooldown before evaluating another scale-out. The alternative **LB metrics** signal is available for an HTTP OCI LB. Unhealthy members stop load-driven scaling so a fault does not cause unlimited replica creation.
 
 The maximum is a ceiling, not a target. If adding one replica brings measured latency below the threshold, the group stays at that size. There is **no automatic scale-down**. In **Load Balancer Details**, **Scale down to minimum** drains and removes excess replicas while retaining the master and LB/NLB. It appears only when the group exceeds its deployed minimum.
+
+### Planned: managed-group Duplicate and Resource Manager export
+
+**Duplicate** and **Save in Resource Manager** are disabled for all managed LB/auto-scaling group members in this beta, including LB-only masters and replicas. They remain available for standalone deployments. Existing group/controller tags and controller environment must not be copied into another deployment.
+
+Planned **Duplicate** support will create an independent group with a fresh group ID, its own LB/NLB and the configured minimum instance count, after reviewing the copied application/sidecar and scaling settings. Planned **Resource Manager export** requires a tested definition of group ownership and lifecycle; current single-instance Terraform export does not represent a complete managed group. Both features remain disabled until implemented and tested.
 
 ### Rolling updates, removal and recovery
 
@@ -299,7 +305,7 @@ For more details and examples, see the [Labs](labs/README.md) section.
 
 ## CI/CD Integration
 
-Once a Container Instance is created (either manually or from a Docker Compose YAML), you can export it to OCI Resource Manager (Terraform) for CI/CD pipeline integration.
+Once a standalone Container Instance is created (either manually or from a Docker Compose YAML), you can export it to OCI Resource Manager (Terraform) for CI/CD pipeline integration. Export of managed LB/auto-scaling groups is planned and disabled in this beta; see the limitations above.
 
 ### Exporting to OCI Resource Manager
 

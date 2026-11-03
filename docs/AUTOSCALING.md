@@ -39,6 +39,12 @@ The master uses restart policy `ALWAYS` so the controller can recover after proc
 
 Child names use the complete master deployment name (`nginx 1 auto-scaled 1`, `nginx 1 auto-scaled 2`, ...), checking all listed instances, including deleted instances. Membership is determined by group tags, never by display-name similarity. Replicas show a notice directing application edits and scale-down to the master instead of individual management buttons. Master Edit → Save uses a dedicated replacement path; ordinary duplicate/restore paths refuse to copy managed group metadata or controllers. Master Edit → Save performs a rolling update; automatic master failover remains outside this version.
 
+## Planned: Duplicate and Resource Manager export
+
+Duplicate and Save in Resource Manager are currently unavailable for managed LB/auto-scaling groups, including masters with automatic scale-out OFF and all replicas. Their buttons are hidden and their UI action handlers reject managed members before opening the create form or generating/uploading Terraform. Standalone deployments keep both functions.
+
+Independent-group duplication is planned: copied application containers/sidecars and reviewed scaling settings must receive a new group ID and a separately created LB/NLB, starting at the configured minimum. Source resource IDs, group/revision/operation tags and controller environment must not be reused. Resource Manager export of the managed group's lifecycle is also planned and requires a tested ownership model before enabling it. The existing single-instance export is not a group backup or a safe cluster clone. Neither planned feature is enabled in this beta.
+
 ## Recovering when the initial LB/NLB was never created
 
 Symptoms: the master is ACTIVE and contains `CIComposeAutoscaler`, but the Load balancer row stays Pending with no IP. Controller logs report an LB creation failure, for example `Private subnet ... is not allowed in a public loadbalancer`. A subsequent master **Edit → Save** may stop with `An active owned LB/NLB is required before editing the group`.

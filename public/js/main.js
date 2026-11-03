@@ -3132,9 +3132,11 @@ async function displayContainerInstanceDetails(instance) {
     html += '<div class="row mt-4">';
     html += '<div class="col-12 text-end">';
     if (!isAutoscalingReplica) {
+    if (!instance.freeformTags?.ciComposeGroup) {
     html += `<button class="btn btn-success me-2" id="detailsSaveResourceManagerBtn" onclick="saveToResourceManager('${containerInstanceId}')" style="display: inline-block;">`;
     html += '<i class="bi bi-cloud-upload"></i> Save in Resource Manager';
     html += '</button>';
+    }
     html += `<button class="btn ${isDeleted ? 'btn-primary' : 'btn-info'} me-2" id="detailsRestartBtn" onclick="restartContainerInstance('${containerInstanceId}')" ${restartDisabledAttr}>`;
     html += `<i class="bi ${isDeleted ? 'bi-arrow-counterclockwise' : 'bi-arrow-clockwise'}"></i> ${isDeleted ? 'Restore' : 'Restart'}`;
     html += '</button>';
@@ -3147,9 +3149,11 @@ async function displayContainerInstanceDetails(instance) {
     html += `<button class="btn btn-warning me-2" id="detailsEditBtn" onclick="enterEditMode('${containerInstanceId}')" ${editDisabledAttr}>`;
     html += '<i class="bi bi-pencil"></i> Edit';
     html += '</button>';
+    if (!instance.freeformTags?.ciComposeGroup) {
     html += `<button class="btn btn-secondary me-2" id="detailsDuplicateBtn" onclick="duplicateContainerInstance('${containerInstanceId}')" ${editDisabledAttr}>`;
     html += '<i class="bi bi-files"></i> Duplicate';
     html += '</button>';
+    }
     }
     html += `<button class="btn btn-secondary me-2" id="detailsCloseBtn" onclick="closeDetailsModal()" style="display: inline-block;">`;
     html += 'Close';
@@ -4629,7 +4633,7 @@ async function saveCIChanges(instanceId) {
 
 // Duplicate current Container Instance configuration into the Create CI modal
 async function duplicateContainerInstance(instanceId) {
-    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Use Add replica on the master to duplicate an autoscaling application.', 'warning');
+    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Duplicate is not yet supported for managed LB/auto-scaling groups. It will be enabled after independent-group duplication has been tested.', 'warning');
     if (!currentEditingInstance || currentEditingInstance.id !== instanceId) {
         showNotification('Error: Instance data not available for duplication', 'error');
         return;
@@ -5307,6 +5311,7 @@ async function stopContainerInstance(instanceId) {
 
 // Save to Resource Manager
 async function saveToResourceManager(instanceId) {
+    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Resource Manager export is not yet supported for managed LB/auto-scaling groups. It will be enabled after group export has been tested.', 'warning');
     if (!currentEditingInstance || currentEditingInstance.id !== instanceId) {
         showNotification('Error: Instance data not available', 'error');
         return;
