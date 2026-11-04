@@ -132,6 +132,27 @@ test('LB details show Scale down only above the deployed minimum and omit Action
   }
 });
 
+test('LB modal exposes group export without an open CI details modal; busy and stale groups disable it', async () => {
+  for (const state of ['stable','busy','stale']) {
+    const listeners = new Map(), calls = [];
+    const footer = {innerHTML:'',querySelector:selector=>({addEventListener:(event,fn)=>listeners.set(selector,fn)})};
+    const panel = {innerHTML:''};
+    const data = {stateMode:'runtime',minReplicas:2,members:[{role:'master',lifecycleState:'ACTIVE'},{role:'child',lifecycleState:'ACTIVE'}],stale:state==='stale'};
+    const view = {instanceId:'master',name:'PHP 4',configId:'selected',settings:{compartmentId:'compartment',loadBalancer:{type:'lb'}},
+      job:state==='busy'?{status:'running'}:null};
+    const context = vm.createContext({escapeHtml:String,configurationState:{id:'selected'},
+      document:{getElementById:id=>id==='loadBalancerFooterActions'?footer:panel},
+      saveManagedGroupToResourceManager:(...args)=>calls.push(args),data,view});
+    vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'),'utf8'),context);
+    vm.runInContext('loadBalancerModalContext = view; renderLoadBalancerDetails(data,view)',context);
+    assert.match(footer.innerHTML,/Save in Resource Manager/);
+    assert.equal(/data-export-group disabled/.test(footer.innerHTML),state!=='stable');
+    listeners.get('[data-export-group]')();
+    assert.equal(calls.length,state==='stable'?1:0);
+    if(calls.length){assert.equal(calls[0][0],'master');assert.equal(calls[0][1].compartmentId,'compartment');assert.equal(calls[0][2](),true);}
+  }
+});
+
 test('deployment LB panel renders multiple live groups and clearly marks cached status on failure, then clears deleted groups',async()=>{
   let now=Date.now(),fail=false,calls=0;
   class Clock extends Date {static now(){return now;}}

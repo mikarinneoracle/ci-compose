@@ -7,7 +7,7 @@ const main=fs.readFileSync(require.resolve('../public/js/main'),'utf8');
 const badgeSource=main.slice(main.indexOf('function getStateColor('),main.indexOf('// Sidecar data storage'));
 function fixture(){
   const pending=new Map(),requests=[],shown=[],timers=[],cleared=[],operations=[];
-  const panel={innerHTML:'',querySelector(){return {addEventListener(name,fn){panel.scaleDown=fn;}};}};
+  const panel={innerHTML:'',querySelector(selector){return {addEventListener(name,fn){if(selector==='[data-scale-down]')panel.scaleDown=fn;}};}};
   const footer={innerHTML:'',querySelector:panel.querySelector};
   const element={listeners:new Map(),addEventListener(name,fn){this.listeners.set(name,fn);}};
   const modal={show(){shown.push(panel.innerHTML);},hide(){element.listeners.get('hidden.bs.modal')?.();}};

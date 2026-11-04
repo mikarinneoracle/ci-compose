@@ -9,6 +9,7 @@ const { scaleDownPlan, scaleDown } = require('./scale-down');
 const { LocalRuntimeState } = require('./runtime-cache');
 const { Controller } = require('./controller');
 const { operationPlan } = require('./group-operations');
+const { buildGroupTerraform } = require('./terraform-export');
 
 function registerRoutes(app, { getScope, getRequestConfig, createProvider, createClients, rollingJobs, runtimeCache, listConfiguredSubnets = listSubnets, saveDisabledConfiguration = async () => { throw new Error('Configuration persistence is unavailable'); }, createAdapter = (provider, settings) => new OciAdapter(provider, settings) }) {
   if (rollingJobs) {
@@ -81,6 +82,21 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
     try { const { settings } = await groupContext(req); res.json({ success: true, settings }); }
     catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
   });
+  app.get('/api/oci/container-instances/:instanceId/autoscaling/terraform-export', async (req, res) => {
+    try {
+      const context = await groupContext(req);
+      rollingJobs?.assertIdle(context.configuration.id, context.settings.groupId);
+      const master = await context.adapter.getInstance(context.master.id);
+      const containers = await context.adapter.containers(master);
+      const vnics = await Promise.all((master.vnics || []).map(async ref => {
+        const { vnic } = await context.adapter.network.getVnic({ vnicId: ref.vnicId || ref.id });
+        return { ...vnic, isPublicIpAssigned: Boolean(vnic.publicIp) };
+      }));
+      const result = buildGroupTerraform({ ...context, master, containers, vnics });
+      res.set?.('Cache-Control', 'no-store');
+      res.json({ success: true, ...result });
+    } catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
+  });
   app.get('/api/oci/container-instances/:instanceId/autoscaling/operation-plan', async (req, res) => {
     try {
       const context = await groupContext(req);
@@ -149,12 +165,13 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
         }
       }
       const job = rollingJobs?.forGroup?.(settings.groupId);
+      const listener = Object.values(balancer?.listeners || {}).find(item => item.defaultBackendSetName === settings.loadBalancer.backendSetName && item.protocol === settings.loadBalancer.protocol);
       const response = { success: true, stateMode: settings.stateMode || 'tags', groupId: settings.groupId, scaleOutEnabled: settings.scaleOutEnabled, maxReplicas: settings.maxReplicas,
         minReplicas: settings.minReplicas, rollingUpdate: Boolean(data.rollingUpdateToken), desired: data.desired, paused: data.paused, disabled: data.disabled, scaleDownPending: Boolean(data.scaleDownOperation), loadBalancerType: settings.loadBalancer.type, lastScaleAt: data.lastScaleAt,
         status: data.status, lastError: data.lastError || null, lastLatencyMs: data.lastLatencyMs ?? null, ready: details.filter(m => m.backendHealth === 'OK').length, pending: data.pending ? { startedAt: data.pending.startedAt } : null,
         loadBalancerId: balancer?.id || null, loadBalancerState: balancer?.lifecycleState || null, addresses: balancer?.ipAddresses || [],
         loadBalancerShape: balancer?.shapeName ? { name: balancer.shapeName, minBandwidthMbps: balancer.shapeDetails?.minimumBandwidthInMbps ?? null, maxBandwidthMbps: balancer.shapeDetails?.maximumBandwidthInMbps ?? null } : null,
-        listener: settings.loadBalancer.create ? { protocol: settings.loadBalancer.create.protocol, port: settings.loadBalancer.create.listenerPort } : null,
+        listener: listener ? { protocol: listener.protocol, port: listener.port } : settings.loadBalancer.create ? { protocol: settings.loadBalancer.create.protocol, port: settings.loadBalancer.create.listenerPort } : null,
         members: details, ...(job ? { rollingUpdate: true, paused: true, status: 'ROLLING_UPDATE', operationError: job.error, desired: job.target || data.desired } : {}) };
       res.json(runtimeCache ? runtimeCache.put(configuration.id, req.params.instanceId, response, { region: settings.region, compartmentId: settings.compartmentId }) : response);
     } catch (error) {
@@ -172,7 +189,7 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
       const context = await groupContext(req);
       rollingJobs?.assertIdle(context.configuration.id, context.settings.groupId);
       if (context.settings.stateMode === 'runtime' && ['pause', 'resume', 'disable'].includes(req.body.action)) {
-        return res.status(409).json({ success: false, error: 'Legacy pause/resume/disable commands are retired for runtime groups. Use Delete for the whole group, or remove the saved Auto-scaling configuration and apply it with master Edit → Save.' });
+        return res.status(409).json({ success: false, error: 'Legacy pause/resume/disable commands are retired for runtime groups. Use Delete for the whole group, or remove the saved LB and Auto Scaling configuration and apply it with master Edit → Save.' });
       }
       if (req.body.action === 'disable') {
         const result = await disableGroup(context, req.body, saveDisabledConfiguration);

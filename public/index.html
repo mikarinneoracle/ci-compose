@@ -93,7 +93,7 @@
                     <div class="col-md-4">
                         <div class="card shadow mb-4 resource-card" id="autoscalingCard">
                             <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
-                                <h3 class="mb-0 fs-5"><i class="bi bi-arrows-angle-expand"></i> LB and Auto-Scaling</h3>
+                                <h3 class="mb-0 fs-5"><i class="bi bi-arrows-angle-expand"></i> LB and Auto Scaling</h3>
                                 <div class="d-flex align-items-center gap-1"><button type="button" id="autoscalingAddButton" class="btn btn-dark btn-sm" onclick="showAutoscalingSettings()">+ Add</button><button type="button" class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize Auto-scaling" onclick="toggleResourceCard('autoscalingCard')"><i class="bi bi-dash-lg" aria-hidden="true"></i></button></div>
                             </div>
                             <div class="card-body" id="autoscalingCardContent"><p class="text-muted mb-0">Not configured</p></div>
@@ -191,7 +191,7 @@
 
                         <div class="modal fade" id="autoscalingSettingsModal" tabindex="-1" aria-labelledby="autoscalingSettingsTitle">
                             <div class="modal-dialog modal-lg"><div class="modal-content">
-                                <div class="modal-header bg-success text-white"><h5 class="modal-title" id="autoscalingSettingsTitle">Auto-scaling</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                                <div class="modal-header bg-success text-white"><h5 class="modal-title" id="autoscalingSettingsTitle">LB and Auto Scaling</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button></div>
                                 <div class="modal-body"><form id="autoscalingSettingsForm">
                                             <div class="alert alert-info small" role="note">
                                                 <p><strong>Applying these settings:</strong> Save here, then use master <strong>Edit → Save</strong> to apply scaling settings. Initial enablement adds the controller and creates the LB/NLB.</p>
@@ -201,7 +201,7 @@
                                             <div class="mb-4 border rounded p-3">
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="asEnabled" onchange="toggleAutoscalingForm()">
-                                                    <label class="form-check-label fw-bold" for="asEnabled">Enable auto-scaling using OCI Load Balancer</label>
+                                                    <label class="form-check-label fw-bold" for="asEnabled">Enable Load Balancing</label>
                                                 </div>
                                                 <p class="text-muted small">Creates a managed LB/NLB and the minimum instances. Automatic scale-out is optional. Apply changes with master Edit → Save.</p>
                                                 <fieldset id="autoscalingFields" disabled hidden>

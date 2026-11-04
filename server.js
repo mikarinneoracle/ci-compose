@@ -1377,7 +1377,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
         redeployContext.requestConfig = requestConfig;
       }
       if (req.body.removeAutoscaling === true && (configuration.projectResources?.autoscaling?.enabled || configuration.projectResources?.removeAutoscaling !== true)) {
-        return res.status(409).json({ success: false, error: 'Remove the saved Auto-scaling configuration before saving a standalone replacement' });
+        return res.status(409).json({ success: false, error: 'Remove the saved LB and Auto Scaling configuration before saving a standalone replacement' });
       }
       rollingJobs.assertIdle(String(req.query.configId), redeployContext.settings.groupId);
       if (req.body.rollingUpdate === true) {
@@ -1385,7 +1385,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
           const saved = autoscaling.normalizeSettings(configuration.projectResources?.autoscaling, { compartmentId, region });
           const bounds = req.body.autoscalingBounds;
           if (!saved || ['minReplicas', 'maxReplicas', 'scaleOutEnabled'].some(key => bounds[key] !== saved[key]) || bounds.drainSeconds !== saved.rollingUpdate.drainSeconds) {
-            return res.status(409).json({ success: false, error: 'Save and review the minimum, maximum and drain time in the Auto-scaling configuration first' });
+            return res.status(409).json({ success: false, error: 'Save and review the minimum, maximum and drain time in the LB and Auto Scaling configuration first' });
           }
           redeployContext.settings = { ...redeployContext.settings, minReplicas: saved.minReplicas, maxReplicas: saved.maxReplicas,
             scaleOutEnabled: saved.scaleOutEnabled, rollingUpdate: saved.rollingUpdate };
@@ -1396,7 +1396,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
           if (!saved || policy.cooldownSeconds !== saved.cooldownSeconds || !policy.signal ||
               Object.keys(policy.signal).length !== Object.keys(saved.signal).length ||
               Object.keys(saved.signal).some(key => policy.signal[key] !== saved.signal[key])) {
-            return res.status(409).json({ success: false, error: 'Save and review the scaling signal, probe and cooldown settings in the LB and Auto-Scaling configuration first' });
+            return res.status(409).json({ success: false, error: 'Save and review the scaling signal, probe and cooldown settings in the LB and Auto Scaling configuration first' });
           }
           // Adopt only the reviewed scaling policy. Keep the existing LB, networking and readiness configuration.
           redeployContext.settings = { ...redeployContext.settings, signal: saved.signal, cooldownSeconds: saved.cooldownSeconds };
@@ -2478,12 +2478,14 @@ app.get('/api/oci/networking/vnics/:vnicId', async (req, res) => {
 // Resource Manager - Create Stack
 app.post('/api/oci/resource-manager/stacks', async (req, res) => {
   try {
-    const { resourceManagerClient } = createOCIClients(getOCIRequestConfig(req));
+    let requestConfig = getOCIRequestConfig(req);
     const {
       displayName,
       description,
       compartmentId,
-      terraformConfig
+      terraformConfig,
+      terraformFileName = 'main.tf',
+      configurationRevision
     } = req.body;
 
     if (!displayName || !compartmentId || !terraformConfig) {
@@ -2492,6 +2494,20 @@ app.post('/api/oci/resource-manager/stacks', async (req, res) => {
         error: 'displayName, compartmentId, and terraformConfig are required'
       });
     }
+
+    if (!['main.tf', 'main.tf.json'].includes(terraformFileName)) {
+      return res.status(400).json({ success: false, error: 'Unsupported Terraform configuration filename' });
+    }
+    if (terraformFileName === 'main.tf.json') {
+      const { configuration } = getConfigurationScope(req);
+      if (compartmentId !== configuration.config.compartmentId) return res.status(403).json({ success: false, error: 'Export compartment must match the selected configuration' });
+      if (!Number.isInteger(configurationRevision) || configurationRevision !== configuration.revision) return res.status(409).json({ success: false, error: 'Configuration changed. Review the export again.' });
+      JSON.parse(terraformConfig);
+      requestConfig = { ...requestConfig, region: configuration.config.region,
+        ...(configuration.config.ociConfigPath ? { configPath: configuration.config.ociConfigPath } : {}),
+        ...(configuration.config.ociConfigProfile ? { profile: configuration.config.ociConfigProfile } : {}) };
+    }
+    const { resourceManagerClient } = createOCIClients(requestConfig);
 
     const createStackDetails = {
       compartmentId: compartmentId,
@@ -2522,7 +2538,7 @@ app.post('/api/oci/resource-manager/stacks', async (req, res) => {
     });
     
     archive.pipe(zipStream);
-    archive.append(terraformConfig, { name: 'main.tf' });
+    archive.append(terraformConfig, { name: terraformFileName });
     archive.finalize();
 
     // Convert stream to buffer

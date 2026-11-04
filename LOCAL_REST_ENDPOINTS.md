@@ -89,7 +89,7 @@ Container port tags use `encodeURIComponent(displayName).replace(/\./g, '%2E')` 
 | --- | --- | --- | --- |
 | POST | `/api/docker-compose/parse` | JSON: `yaml`, `ociConfig.compartmentId`, and `ociConfig.subnetId` | Parses and validates Docker Compose YAML, then converts it to an OCI Container Instance payload. |
 | POST | `/api/docker-compose/export` | JSON: either `instanceId` or `payload` | Converts an OCI Container Instance payload to Docker Compose YAML. When `payload` is omitted, `instanceId` is fetched from OCI first. |
-| POST | `/api/oci/resource-manager/stacks` | JSON: `displayName`, `compartmentId`, `terraformConfig` (required); `description` | Packages the Terraform configuration as `main.tf` and creates an OCI Resource Manager stack. |
+| POST | `/api/oci/resource-manager/stacks` | JSON: `displayName`, `compartmentId`, `terraformConfig` (required); `description`, `terraformFileName` (`main.tf` or `main.tf.json`), `configurationRevision` (required for JSON export) | Packages the configuration and creates only an OCI Resource Manager stack; never runs Plan/Apply. JSON exports require matching selected `configId`/compartment and use its credentials/region. |
 
 ## Other local HTTP routes
 
@@ -144,3 +144,7 @@ Runtime status snapshots are stored in `.ci-compose/runtime.json` and marked `st
 Master Edit → Save with `removeAutoscaling:true` requires a saved `projectResources.removeAutoscaling:true` intent and no enabled autoscaling template. It queues a standalone replacement, health check and old-group deletion. Missing settings alone do not imply removal. These jobs share the scoped progress/Resume endpoints above and survive deletion of the original master. Saved templates and external persistent storage are retained by whole-group Delete. Legacy single-child and disable routes above are compatibility APIs, absent from the UI.
 
 Operation progress is presented inside Load Balancer Details. A compact phase label beside the LB State badge identifies the operation; clicking the row opens the modal; the label hides when the job completes. The job endpoints remain available after the source master is deleted; UI progress does not require a live controller endpoint. Closing the LB modal does not cancel the job.
+
+### Managed-group Terraform export
+
+`GET /api/oci/container-instances/:masterId/autoscaling/terraform-export?configId=...` is read-only and returns `terraformConfig`, `terraformFileName`, `summary` and `configurationRevision`. It combines the live master application/sidecars with saved LB/scaling settings into an independent-copy Terraform JSON definition. It rejects non-master, busy, legacy or unstable sources. Responses are `no-store` because application environment values are included. Terraform owns the baseline/minimum and LB resources; the controller owns backend registration and extra runtime replicas. See `docs/AUTOSCALING.md` for lifecycle limits.

@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { normalizeSettings, CONTROLLER_NAME } = require('../server/autoscaling/model');
 function server() {
-  const routes = new Map(); const requests = []; const rollingPlans = [];
+  const routes = new Map(); const requests = []; const rollingPlans = []; const archiveEntries = [];
   const app = { use() {}, listen() {}, get(p, h) { routes.set(`GET ${p}`, h); }, post(p, h) { routes.set(`POST ${p}`, h); }, put() {}, delete(p,h) {routes.set(`DELETE ${p}`,h);} };
   const file = path.join(__dirname, '../server.js'); const realRequire = createRequire(file);
   const express = Object.assign(() => app, { json() {}, static() {} });
@@ -21,6 +21,11 @@ function server() {
   const context = vm.createContext({
     require(name) {
       if (name === 'express') return express;
+      if (name === 'archiver') return (...args) => {
+        const archive = realRequire(name)(...args), append = archive.append;
+        archive.append = function(content, options) { archiveEntries.push({ content, options }); return append.call(this, content, options); };
+        return archive;
+      };
       if (name.startsWith('oci-')) return {};
       if (name === './server/autoscaling/rolling-jobs') return { RollingJobs: class {
         assertIdle() {}
@@ -54,8 +59,36 @@ function server() {
     });
     return { code, data };
   }
-  return { requests, rollingPlans, planned, clients, context, body, call, routes };
+  return { requests, rollingPlans, planned, clients, context, body, call, routes, archiveEntries };
 }
+
+test('managed Terraform JSON export packages the correct filename and creates only a Resource Manager stack', async () => {
+  const s = server(), stacks = [];
+  s.context.Buffer = Buffer;
+  s.context.scope.configuration.config.compartmentId = 'compartment';
+  s.context.scope.configuration.revision = 7;
+  s.clients.resourceManagerClient = { async createStack(request) { stacks.push(request); return { stack: { id: 'stack' } }; },
+    createJob() { assert.fail('Export must not run Plan or Apply'); } };
+  const body = { displayName: 'copy-stack', compartmentId: 'compartment', terraformFileName: 'main.tf.json', configurationRevision: 7, terraformConfig: '{"terraform":{}}' };
+  for (const changed of [{configurationRevision:6},{compartmentId:'other'},{terraformFileName:'../main.tf.json'}]) {
+    let code = 200;
+    const rejected = await new Promise((resolve, reject) => {
+      s.routes.get('POST /api/oci/resource-manager/stacks')({query:{configId:'selected'},body:{...body,...changed}}, {
+        status(value) {code=value;return this;}, json(data) {resolve({code,data});}
+      }).catch(reject);
+    });
+    assert.equal(rejected.code, changed.configurationRevision ? 409 : changed.compartmentId ? 403 : 400);
+    assert.equal(stacks.length,0);
+  }
+  const result = await new Promise((resolve, reject) => {
+    const res = { status(code) { this.code = code; return this; }, json(data) { resolve({code:this.code || 200,data}); } };
+    s.routes.get('POST /api/oci/resource-manager/stacks')({query:{configId:'selected'},body},res).catch(reject);
+  });
+  assert.equal(result.code, 200); assert.equal(result.data.data.id, 'stack'); assert.equal(stacks.length, 1);
+  assert.equal(s.archiveEntries[0].options.name, 'main.tf.json'); assert.equal(s.archiveEntries[0].content, body.terraformConfig);
+  assert.ok(Buffer.from(stacks[0].createStackDetails.configSource.zipFileBase64Encoded,'base64').includes(Buffer.from('main.tf.json')));
+  assert.equal(stacks[0].createStackDetails.configSource.configSourceType, 'ZIP_UPLOAD');
+});
 test('real deployment REST path injects exactly one controller and preserves application ports', async () => {
   const s = server(); const result = await s.call();
   assert.equal(result.code, 200); assert.equal(s.requests.length, 1);

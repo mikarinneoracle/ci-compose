@@ -223,7 +223,7 @@ async function reviewAutoscaling() {
     reviewedAutoscaling = data.settings;
     const s = reviewedAutoscaling;
     const lb = s.loadBalancer;
-    return `<div class="col-12 mb-4"><h5 class="border-bottom pb-2">Auto-scaling</h5>
+    return `<div class="col-12 mb-4"><h5 class="border-bottom pb-2">LB and Auto Scaling</h5>
         <p><strong>${escapeHtml(lb.type.toUpperCase())}: ${escapeHtml(lb.create?.displayName || lb.id)}</strong>${lb.create ? ` · ${lb.create.isPrivate ? 'Private' : 'Public'} · ${escapeHtml(lb.create.protocol)} port ${lb.create.listenerPort}` : ''}<br>
         Backend port: ${lb.backendPort} · Readiness: ${escapeHtml(s.health.path)} on port ${s.health.port}<br>
         ${s.scaleOutEnabled ? `Automatic scale-out · Minimum ${s.minReplicas}, maximum ${s.maxReplicas} instances, including master` : `Fixed group · ${s.minReplicas} instances, including master · Automatic scale-out OFF`}</p>
@@ -336,8 +336,17 @@ function renderLoadBalancerDetails(data, context) {
         ${members.map(member => `<tr><td><span class="badge bg-${member.backendHealth === 'OK' ? 'success' : ['CRITICAL','ERROR'].includes(member.backendHealth) ? 'danger' : 'warning text-dark'}">${value(member.backendHealth)}</span></td><td><strong>${value(member.name)}</strong></td><td>${value(member.privateIp)}</td><td>${value(lb?.backendPort)}</td></tr>`).join('')}</tbody></table></div>`;
     const actions = document.getElementById('loadBalancerFooterActions');
     if (!actions) return;
-    actions.innerHTML = `${members.filter(member => member.lifecycleState !== 'DELETED').length > data.minReplicas ? `<button type="button" class="btn btn-warning" data-scale-down ${context.job && !rollingJobFinished(context.job) || data.rollingUpdate || data.stale || data.pending || data.stateMode !== 'runtime' || members.some(member => member.lifecycleState !== 'ACTIVE') ? 'disabled' : ''}>Scale down to minimum (${value(data.minReplicas)})</button>` : ''}`;
+    const exportDisabled = !settings || data.stateMode !== 'runtime' || data.stale || data.pending || data.rollingUpdate ||
+        context.job && !rollingJobFinished(context.job) || !members.some(member => member.role === 'master' && ['ACTIVE','INACTIVE'].includes(member.lifecycleState));
+    actions.innerHTML = `<button type="button" class="btn btn-success me-2" data-export-group ${exportDisabled ? 'disabled' : ''}><i class="bi bi-cloud-upload"></i> Save in Resource Manager</button>${members.filter(member => member.lifecycleState !== 'DELETED').length > data.minReplicas ? `<button type="button" class="btn btn-warning" data-scale-down ${context.job && !rollingJobFinished(context.job) || data.rollingUpdate || data.stale || data.pending || data.stateMode !== 'runtime' || members.some(member => member.lifecycleState !== 'ACTIVE') ? 'disabled' : ''}>Scale down to minimum (${value(data.minReplicas)})</button>` : ''}`;
     actions.querySelector('[data-scale-down]')?.addEventListener('click', () => runGroupOperation(context.instanceId, 'scaleDown'));
+    actions.querySelector('[data-export-group]')?.addEventListener('click', () => {
+        if (exportDisabled || loadBalancerModalContext !== context || configurationState.id !== context.configId) return;
+        return saveManagedGroupToResourceManager(context.instanceId, {
+            id: context.instanceId, displayName: context.name, compartmentId: settings.compartmentId,
+            freeformTags: { ciComposeRole: 'master' }
+        }, () => loadBalancerModalContext === context);
+    });
 }
 async function runGroupOperation(instanceId, kind) {
     const configId = configurationState.id;
@@ -445,7 +454,7 @@ function renderAutoscalingEnablementSummary(payload, settings) {
         <dt class="col-sm-4">Subnet:</dt><dd class="col-sm-8 text-break">${value(payload.subnetId)}</dd></dl>
         <h5 class="border-bottom pb-2">Containers</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Name</th><th>Image</th><th>Port</th><th>Memory (GB)</th><th>VCPUs</th></tr></thead><tbody>${rows}${renderAutoscalingContainerRow(settings)}</tbody></table></div>
         ${payload.volumes?.length ? `<h5 class="border-bottom pb-2">Volumes</h5><ul>${payload.volumes.map(volume => `<li>${value(volume.name)} · ${value(volume.volumeType)}</li>`).join('')}</ul>` : ''}
-        <h5 class="border-bottom pb-2">Auto-scaling</h5><p>${value(lb.type.toUpperCase())} · ${value(lb.create?.displayName)} · ${lb.create?.isPrivate ? 'Private' : 'Public'}<br>
+        <h5 class="border-bottom pb-2">LB and Auto Scaling</h5><p>${value(lb.type.toUpperCase())} · ${value(lb.create?.displayName)} · ${lb.create?.isPrivate ? 'Private' : 'Public'}<br>
         Listener: ${value(lb.protocol)} port ${value(lb.create?.listenerPort)} · Backend port: ${value(lb.backendPort)}<br>
         Readiness: ${value(settings.health?.path)} on port ${value(settings.health?.port)}<br>
         Minimum ${value(settings.minReplicas)}, maximum ${value(settings.maxReplicas)} instances, including master · Automatic scale-out ${settings.scaleOutEnabled ? 'ON' : 'OFF'}</p>

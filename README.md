@@ -19,25 +19,25 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 - Mount OCI File Storage Service (FSS) exports into Container Instances as shared file systems
 - View container logs (using OCI Logging sidecar) and instance details
 - Edit, restart, stop, and delete container instances
-- Duplicate standalone container instances with the same configuration (name is automatically incremented); managed-group duplication is planned but disabled in this beta
+- Duplicate standalone container instances with the same configuration (name is automatically incremented); Duplicate is only available for standalone deployments
 - Restore deleted container instances with the same configuration (volumes and subnet are recreated from current configuration)
-- Export standalone Container Instance configurations to OCI Resource Manager (Terraform); managed-group export is planned but disabled in this beta
+- Export standalone deployments or independent managed-group copies to OCI Resource Manager (Terraform); export creates a stack without running Plan or Apply
 - Import Docker Compose YAML files to quickly set up Container Instances
 - CI/CD integration: Export to OCI Resource Manager for automated deployments using OCI CLI
 - Use the repository-scoped Codex Skills workflow for selected-configuration REST operations that stay visible in the UI
 
 > **No Lock-in:** Everything created with CI Compose is a standard OCI Container Instance. You can stop using CI Compose at any time and continue managing your container instances directly through the OCI Console, CLI, or any other OCI-compatible tool. There is no vendor lock-in or proprietary format.
 
-## LB and Auto-Scaling
+## LB and Auto Scaling
 
-The **LB and Auto-Scaling** configuration card defines an OCI Load Balancer (LB) or Network Load Balancer (NLB), backend port, readiness check and minimum/maximum instance counts. Counts include the master. Automatic scale-out is optional: with it OFF, the controller maintains the configured minimum without adding instances in response to load.
+The **LB and Auto Scaling** configuration card defines an OCI Load Balancer (LB) or Network Load Balancer (NLB), backend port, readiness check and minimum/maximum instance counts. Counts include the master. Automatic scale-out is optional: with it OFF, the controller maintains the configured minimum without adding instances in response to load.
 
 The [`mikarinneoracle/ci-sidecar-autoscaler:0.1.1`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) controller is added automatically to the master. One image tag supports x86/amd64 and ARM/arm64. Replicas receive every application container and sidecar, including LogWriter, with the same environment and volume mounts; only the controller is excluded. Each deployment group creates its own LB/NLB and identifies its resources using a shared group tag. Adopting an arbitrary existing balancer is not supported.
 
 ### Configure and apply
 
 1. Define the application containers, ports, volumes and optional FSS mounts. Configure resource-principal permissions through **Policies Setup**, including the controller's Container Instance and LB/NLB permissions. Deployment does not create a separate dynamic group or policy for each master.
-2. Select **LB and Auto-Scaling → + Add**. Choose a balancer type, listener, backend port, readiness settings and subnet. A public balancer requires a public subnet; application instances may use a private subnet. Public/private subnet compatibility is checked when saving.
+2. Select **LB and Auto Scaling → + Add** and select **Enable Load Balancing**. Choose a balancer type, listener, backend port, readiness settings and subnet. A public balancer requires a public subnet; application instances may use a private subnet. Public/private subnet compatibility is checked when saving.
 3. Set minimum/maximum instances and, if required, enable automatic scale-out. For the PHP lab, use an own HTTP probe on `/work`, a 350 ms threshold, two consecutive one-minute windows and a 60-second cooldown. Keep readiness on `/ready`.
 4. Save the configuration. **Saving the card changes the template only.** Create a new deployment, or apply it to an existing standalone deployment using **Edit → Next → review summary → Save**. The summary shows the automatically added controller.
 5. For an existing managed master, **Edit → Save** starts a rolling update. Saved instance bounds, automatic scale-out, scaling signal/probe, cooldown and drain time are applied to the replacement controller. Existing LB/network/listener and backend readiness settings are retained.
@@ -49,11 +49,13 @@ For the own HTTP probe signal, the controller probes each healthy backend direct
 
 The maximum is a ceiling, not a target. If adding one replica brings measured latency below the threshold, the group stays at that size. There is **no automatic scale-down**. In **Load Balancer Details**, **Scale down to minimum** drains and removes excess replicas while retaining the master and LB/NLB. It appears only when the group exceeds its deployed minimum.
 
-### Planned: managed-group Duplicate and Resource Manager export
+### Managed-group Resource Manager export
 
-**Duplicate** and **Save in Resource Manager** are disabled for all managed LB/auto-scaling group members in this beta, including LB-only masters and replicas. They remain available for standalone deployments. Existing group/controller tags and controller environment must not be copied into another deployment.
+**Save in Resource Manager** in the group’s **Load Balancer Details** footer (also available on the managed master) exports an independent copy: the running master's application containers, sidecars and mounts, plus the selected configuration's saved LB/NLB and scaling settings. Terraform creates a new group ID, revision, master, minimum instances (including master), LB/NLB, backend set and listener. Runtime replicas above the minimum and source group IDs/IPs are not copied. Existing networking, NSGs, logs, FSS and shared IAM are reused. Application environment variables are included, so protect the stack configuration and state.
 
-Planned **Duplicate** support will create an independent group with a fresh group ID, its own LB/NLB and the configured minimum instance count, after reviewing the copied application/sidecar and scaling settings. Planned **Resource Manager export** requires a tested definition of group ownership and lifecycle; current single-instance Terraform export does not represent a complete managed group. Both features remain disabled until implemented and tested.
+Export creates the **stack only**; it does not run Plan or Apply or change the source group. Review the stack before applying it. Terraform owns the baseline instances and LB resources; the controller registers backends and creates extra autoscaled replicas outside Terraform state. Do not mix CI Compose rolling/deletion operations with subsequent Terraform Apply on that copy: deleted/replaced Terraform resources will appear as drift. Terraform Apply does not implement CI Compose rolling updates. Before destroying the stack, delete the exported group through CI Compose to remove controller-created replicas too, then destroy/refresh the stack. Terraform alone cannot remove replicas outside its state.
+
+**Duplicate** is only available for standalone deployments. Replicas and replaced masters cannot export independently. Standalone export is unchanged. Local Terraform validation covers LB, NLB and existing FSS definitions; a Resource Manager Plan/Apply acceptance run is still required.
 
 ### Rolling restart for image refresh
 
@@ -75,7 +77,7 @@ The [PHP lab](labs/autoscaling-php.html) includes a rolling-restart acceptance p
 
 - **Master Edit → Save** drains, deletes and recreates the master once, then handles replicas one at a time. Each required replacement must pass backend health checks before the update continues. At least one healthy peer is required to keep serving while a member is replaced; a one-instance group has an interruption. IP addresses may change and ephemeral data is lost.
 - **Delete on the master** previews and confirms deletion of the whole group: master/controller, replicas and LB/NLB. External persistent storage and IAM resources are retained. Replica lifecycle actions are managed through the master.
-- **Return to standalone:** remove the saved LB and Auto-Scaling configuration, then apply **master Edit → Save**. An ACTIVE standalone replacement is created before the old group is removed; when an LB exists it is also used to verify replacement readiness.
+- **Return to standalone:** remove the saved LB and Auto Scaling configuration, then apply **master Edit → Save**. An ACTIVE standalone replacement is created before the old group is removed; when an LB exists it is also used to verify replacement readiness.
 - **Failed initial LB creation:** if a rolling update stops before any resource changes, use **Cancel update**, remove the saved LB configuration, and apply **Edit → Save** to return to standalone. Wait for completion before re-adding corrected settings and enabling the controller again. Merely correcting the saved subnet does not update the old controller. Follow the [step-by-step recovery procedure](docs/AUTOSCALING.md#recovering-when-the-initial-lbnlb-was-never-created).
 - **Interrupted updates:** local checkpoints survive browser reloads and CI Compose server restarts. Resume a failed operation after fixing its cause. Cancellation is available only for failed read-only preflight; it does not undo an operation that already changed resources.
 
@@ -327,15 +329,15 @@ For more details and examples, see the [Labs](labs/README.md) section.
 
 ## CI/CD Integration
 
-Once a standalone Container Instance is created (either manually or from a Docker Compose YAML), you can export it to OCI Resource Manager (Terraform) for CI/CD pipeline integration. Export of managed LB/auto-scaling groups is planned and disabled in this beta; see the limitations above.
+You can export a standalone Container Instance or an independent managed-group copy to OCI Resource Manager (Terraform). For managed groups, export through the master and review the ownership limits above. The stack does not import existing resources.
 
 ### Exporting to OCI Resource Manager
 
 1. **Create or configure your Container Instance** using the CI Compose UI or by importing a Docker Compose file
 2. **Export to Resource Manager**: 
    - Open the Container Instance details modal
-   - Click the "Export to Resource Manager" button
-   - An OCI Resource Manager Stack is created automatically
+   - Click **Save in Resource Manager** (on the master for managed groups)
+   - An OCI Resource Manager Stack is created; no Plan or Apply job is started
    - The stack can be executed using the OCI Cloud Console UI or via CLI/pipeline (see examples below)
 
 ### Using in CI/CD Pipelines
@@ -461,4 +463,4 @@ For experimental features and labs, see [Labs](labs/README.md).
 
 The NGINX lab has been updated for 0.1.2 with an optional OCI File Storage path alongside the original Object Storage flow, including FSS setup steps and screenshots.
 
-Master **Edit → Save** supports [rolling application updates](docs/ROLLING_UPDATES.md), with minimum instance counts, backend draining and a progress dialog. Saving the Auto-scaling configuration alone never changes an existing deployment.
+Master **Edit → Save** supports [rolling application updates](docs/ROLLING_UPDATES.md), with minimum instance counts, backend draining and a progress dialog. Saving the LB and Auto Scaling configuration alone never changes an existing deployment.

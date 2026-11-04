@@ -3152,7 +3152,7 @@ async function displayContainerInstanceDetails(instance) {
     html += '<div class="row mt-4">';
     html += '<div class="col-12 text-end">';
     if (!isAutoscalingReplica) {
-    if (!instance.freeformTags?.ciComposeGroup) {
+    if (!instance.freeformTags?.ciComposeGroup || instance.freeformTags?.ciComposeRole === 'master' && !isDeleted) {
     html += `<button class="btn btn-success me-2" id="detailsSaveResourceManagerBtn" onclick="saveToResourceManager('${containerInstanceId}')" style="display: inline-block;">`;
     html += '<i class="bi bi-cloud-upload"></i> Save in Resource Manager';
     html += '</button>';
@@ -4653,7 +4653,7 @@ async function saveCIChanges(instanceId) {
 
 // Duplicate current Container Instance configuration into the Create CI modal
 async function duplicateContainerInstance(instanceId) {
-    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Duplicate is unavailable for managed groups; planned after testing.', 'warning');
+    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Duplicate is only available for standalone deployments.', 'warning');
     if (!currentEditingInstance || currentEditingInstance.id !== instanceId) {
         showNotification('Error: Instance data not available for duplication', 'error');
         return;
@@ -5339,11 +5339,11 @@ async function stopContainerInstance(instanceId) {
 
 // Save to Resource Manager
 async function saveToResourceManager(instanceId) {
-    if (currentEditingInstance?.freeformTags?.ciComposeGroup) return showNotification('Resource Manager export is unavailable for managed groups; planned after testing.', 'warning');
     if (!currentEditingInstance || currentEditingInstance.id !== instanceId) {
         showNotification('Error: Instance data not available', 'error');
         return;
     }
+    if (currentEditingInstance.freeformTags?.ciComposeGroup) return saveManagedGroupToResourceManager(instanceId);
     
     try {
         // Get current instance data
@@ -5616,6 +5616,37 @@ variable "region" {
         console.error('Error saving to Resource Manager:', error);
         showNotification(`Error saving to Resource Manager: ${error.message}`, 'error');
     }
+}
+
+async function saveManagedGroupToResourceManager(instanceId, source = currentEditingInstance, isCurrent = () => currentEditingInstance?.id === instanceId) {
+    if (source?.id !== instanceId || source.freeformTags?.ciComposeRole !== 'master') {
+        return showNotification('Export this group through its master.', 'warning');
+    }
+    const configId = configurationState.id;
+    if (!configId) return showNotification('Select a saved configuration first.', 'warning');
+    try {
+        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${encodeURIComponent(instanceId)}/autoscaling/terraform-export`, { configId }));
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Cannot prepare group export');
+        if (configurationState.id !== configId || !isCurrent()) return;
+        const summary = data.summary;
+        if (!confirm(`Create a Resource Manager stack for an independent copy?\n${summary.initialInstances} instances (including master), ${summary.balancerType}, scale-out ${summary.scaleOutEnabled ? 'ON' : 'OFF'} (maximum ${summary.maxInstances}).\nIncludes application settings and sidecars. Existing networking, logs and storage are reused.\nTerraform owns the baseline and LB; extra autoscaled replicas are outside its state. Delete the exported group before destroying its stack.\nNo Plan or Apply is run.`)) return;
+        if (configurationState.id !== configId || !isCurrent()) return;
+        const configResponse = await fetch(`/api/configs/${encodeURIComponent(configId)}`);
+        const latest = await configResponse.json();
+        if (!configResponse.ok || latest.config?.revision !== data.configurationRevision) throw new Error('Configuration changed. Review the export again.');
+        if (configurationState.id !== configId || !isCurrent()) return;
+        showNotification('Creating Resource Manager stack...', 'info');
+        const saved = await fetch(buildOCIUrl('/api/oci/resource-manager/stacks', { configId }), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ displayName: `${summary.name}-stack`, description: `Independent managed group copy of ${source.displayName}`,
+                compartmentId: source.compartmentId, terraformConfig: data.terraformConfig, terraformFileName: data.terraformFileName,
+                configurationRevision: data.configurationRevision })
+        });
+        const result = await saved.json();
+        if (!saved.ok || !result.success) throw new Error(result.error || 'Failed to create Resource Manager stack');
+        showNotification(`Stack created: ${result.data.id}. No Plan or Apply was run.`, 'success');
+    } catch (error) { showNotification(`Resource Manager export: ${error.message}`, 'error'); }
 }
 
 // Delete container instance

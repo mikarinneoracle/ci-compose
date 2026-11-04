@@ -25,7 +25,7 @@
         <p>Copy or download the <a href="#compose-import">YAML at the end of this lab</a>, then use <strong>Import Compose</strong> in CI Compose. The deployment contains one Apache + PHP application on port 8080. CI Compose adds the controller only to the master.</p>
         <p>Use a small ARM64 shape, for example 1 OCPU and 6 GB RAM. Budget 0.5 GB and 0.25 vCPU for the controller. Allow about 1 GB for the Apache/PHP application in this lab. The image uses a pinned PHP security release; record the final image digest for repeatable tests.</p>
         <p>Paths: <code>/ready</code> is a static Apache response that bypasses PHP and its work queue; <code>/work</code> queues requests and simulates processing with <code>IDLE_MS=100</code> and <code>APP_WORKERS=1</code>. <code>/</code> and <code>/stats</code> report application identity and configuration. PHP responses identify the serving backend by its private IP in <code>instance</code> and the <code>X-Replica</code> header, so replicas remain distinguishable even when their hostnames are all <code>localhost</code>. Keep test concurrency at 8 so Apache has spare request handlers for readiness.</p>
-        <p class="small text-muted"><strong>Note:</strong> <code>APP_WORKERS</code> controls how many <code>/work</code> requests the PHP application processes simultaneously per container. It is not a controller setting and does not set the replica count. Configure the maximum replica count in the Auto-scaling form.</p>
+        <p class="small text-muted"><strong>Note:</strong> <code>APP_WORKERS</code> controls how many <code>/work</code> requests the PHP application processes simultaneously per container. It is not a controller setting and does not set the replica count. Configure the maximum replica count in the LB and Auto Scaling form.</p>
     </div></section>
     <section class="card"><div class="card-body"><h2>Application and controller logs in OCI Logging</h2>
         <ol>
@@ -46,7 +46,7 @@
         <p>During the load test, open the selected log in OCI Logging or the LogWriter’s <strong>Logs</strong> view. Look for <code>SCALE_REQUESTED</code>, <code>CHILD_CREATED</code>, <code>SCALE_COMPLETE</code> and <code>RECONCILE_ERROR</code>. Entries include the group ID and timestamps. Local logs rotate at 5 MB with one backup. LogWriter tails new lines; early startup messages can precede its attachment. OCI ingestion is asynchronous and must be verified in your cloud test.</p>
     </div></section>
     <section class="card"><div class="card-body"><h2>3. Try load balancing without scaling</h2>
-        <p>Open the main page's <strong>LB and Auto-Scaling → + Add</strong> box and enable the controller. Leave <strong>Enable automatic scale-out</strong> unchecked.</p>
+        <p>Open the main page's <strong>LB and Auto Scaling → + Add</strong> box and select <strong>Enable Load Balancing</strong>. Leave <strong>Enable automatic scale-out</strong> unchecked.</p>
         <table class="table table-sm"><tbody>
             <tr><th>Controller image (added automatically to deployment)</th><td><code>mikarinneoracle/ci-sidecar-autoscaler:0.1.1</code></td></tr>
             <tr><th>Backend port</th><td><code>8080</code></td></tr>
@@ -61,7 +61,7 @@
         <p>For NLB, choose NLB and a TCP listener on port 80 with one subnet. Keep the HTTP readiness check on port 8080.</p>
     </div></section>
     <section class="card"><div class="card-body"><h2>4. Try automatic scale-out</h2>
-        <p>Save the scaling policy in the LB and Auto-Scaling card, then apply it through master Edit → Save. Saving the card alone does not change the running controller.</p>
+        <p>Save the scaling policy in the LB and Auto Scaling card, then apply it through master Edit → Save. Saving the card alone does not change the running controller.</p>
         <p>Enable automatic scale-out. Start with maximum 3 including the master, own HTTP probe on <code>/work</code>, threshold 350 ms, two consecutive one-minute windows, and cooldown 60 seconds. The group starts with one master. First measure the idle baseline; tune the threshold above it.</p>
         <p>Create the new master, wait for a healthy LB backend, then generate bounded traffic using Node 22 or newer:</p>
         <pre>node labs/autoscaling-php/load.js http://LB_ADDRESS/work 8 600</pre>
@@ -84,11 +84,15 @@
         <p><strong>Stop group</strong> stops the controller first, then every replica, retaining the LB. Restarting an already stopped/mixed-state group or one without an ACTIVE LB uses coordinated start/restart (replicas first, master last), rather than promising uninterrupted rolling refresh. Ordinary standalone controls keep their existing behavior.</p>
         <p>After a load test, replicas remain running. Use <strong>Scale down to minimum</strong> in the LB modal to remove excess replicas. With automatic scale-out still ON, continued load may add capacity again.</p>
     </div></section>
-    <section class="card"><div class="card-body"><h2>6. Cleanup</h2>
-        <p>To retain one ordinary application deployment, remove the saved <strong>LB and Auto-Scaling</strong> configuration and apply master <strong>Edit → Save</strong>. Wait for the standalone replacement before re-enabling corrected LB settings. To remove the entire lab group, use <strong>Delete</strong> on the master and confirm the master, replicas and LB/NLB targets. External persistent storage, IAM and networking remain.</p>
+    <section class="card"><div class="card-body"><h2>6. Optional Resource Manager export</h2>
+        <p>Open <strong>Load Balancer Details</strong> and choose <strong>Save in Resource Manager</strong> in its footer once the group is stable. This creates a stack for an independent copy with the saved minimum instances, application/sidecars, master controller and new LB/NLB. It does not run Plan or Apply. Existing networking, logs, IAM and FSS are reused.</p>
+        <p>Terraform owns the baseline and LB; extra autoscaled replicas remain outside its state. Avoid mixing CI Compose replacements with Terraform Apply. Delete the exported group through CI Compose before destroying the stack to remove extra replicas too. Review the <a href="https://github.com/mikarinneoracle/ci-compose/blob/main/docs/AUTOSCALING.md#resource-manager-export-and-standalone-only-duplicate">ownership and cleanup limits</a> before applying.</p>
+    </div></section>
+    <section class="card"><div class="card-body"><h2>7. Cleanup</h2>
+        <p>To retain one ordinary application deployment, remove the saved <strong>LB and Auto Scaling</strong> configuration and apply master <strong>Edit → Save</strong>. Wait for the standalone replacement before re-enabling corrected LB settings. To remove the entire lab group, use <strong>Delete</strong> on the master and confirm the master, replicas and LB/NLB targets. External persistent storage, IAM and networking remain.</p>
     </div></section>
     <p class="text-muted">Troubleshooting: review controller logs, Policies Setup, private subnet egress, readiness and port access. Master tags identify the group and deployed settings; measurement state is in controller memory and UI/job recovery is stored locally under .ci-compose/. The temporary LB maintenance marker keeps rolling restart paused across controller restarts.</p>
-    <section class="card" id="compose-import"><div class="card-body"><h2>7. Docker Compose YAML for import</h2>
+    <section class="card" id="compose-import"><div class="card-body"><h2>8. Docker Compose YAML for import</h2>
         <p>Copy this YAML or download it, then use <strong>Import Compose</strong> in CI Compose. The Apache + PHP application exposes port 8080 directly. The controller is added automatically to the master by CI Compose, so it is not part of the YAML.</p>
         <button type="button" class="btn btn-secondary btn-sm mb-2" onclick="copyCompose(this)">Copy YAML</button>
         <a href="/lab-assets/autoscaling-php/compose.yaml" class="btn btn-outline-secondary btn-sm mb-2" download>Download compose.yaml</a>

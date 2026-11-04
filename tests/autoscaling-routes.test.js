@@ -50,6 +50,22 @@ test('destructive REST actions require explicit confirmation before any OCI or m
   assert.equal(f.writes(), 0);
 });
 
+test('Terraform export is scoped, read-only and refuses a group owned by an operation', async () => {
+  let busy = false;
+  const f = fixture({ stateMode: 'runtime' }, { assertIdle() { if (busy) throw Object.assign(new Error('Group busy'), {statusCode:409}); } });
+  f.configuration.config.compartmentId = 'compartment'; f.configuration.config.projectName = 'nginx'; f.configuration.revision = 1;
+  f.configuration.projectResources = { autoscaling: f.settings };
+  Object.assign(f.master, { availabilityDomain: 'AD-1', shape: 'CI.Standard.E4.Flex', shapeConfig: {ocpus:1,memoryInGBs:6}, vnics:[{vnicId:'source-vnic'}] });
+  f.adapter.containers = async () => [{displayName:'nginx',imageUrl:'nginx:test'}];
+  f.adapter.network = {async getVnic() {return {vnic:{subnetId:'private',publicIp:null}};}};
+  const exported = await call(f, 'GET', route+'/terraform-export');
+  assert.equal(exported.status,200); assert.equal(exported.data.terraformFileName,'main.tf.json');
+  assert.equal(f.writes(),0); assert.ok(exported.data.terraformConfig.includes('random_uuid'));
+  assert.equal((await call(f,'GET',route+'/terraform-export',{},{})).status,400);
+  busy = true; assert.equal((await call(f,'GET',route+'/terraform-export')).status,409);
+  assert.equal(f.writes(),0);
+});
+
 test('group operations require confirmation, selected scope and an unchanged reviewed plan before queuing', async () => {
   const queued = [];
   const f = fixture({ stateMode: 'runtime' }, { assertIdle() {}, startOperation(...args) { queued.push(args); return { id: 'operation' }; } });
@@ -74,6 +90,13 @@ test('REST status reconstructs actual members and backend health without changin
   const result = await call(f, 'GET', route);
   assert.equal(result.status, 200); assert.equal(result.data.members[0].privateIp, '10.0.0.2');
   assert.equal(result.data.ready, 1); assert.equal(f.writes(), 0);
+});
+test('Terraform-created balancer status gets its listener port from the live LB when controller settings reference its ID', async () => {
+  const f = fixture({ stateMode:'runtime', loadBalancer:{type:'lb',id:'ocid1.loadbalancer.oc1.region.new',backendPort:8080,protocol:'HTTP'} });
+  f.adapter.getBalancer = async () => ({id:'lb',lifecycleState:'ACTIVE',listeners:{app:{defaultBackendSetName:'app',protocol:'HTTP',port:8081}}});
+  const result = await call(f,'GET',route);
+  assert.deepEqual(result.data.listener,{protocol:'HTTP',port:8081});
+  assert.equal(f.writes(),0);
 });
 test('pause/resume and bounded scale-out save commands without a controller lease', async () => {
   const f = fixture();
