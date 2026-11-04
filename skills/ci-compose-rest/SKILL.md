@@ -5,6 +5,8 @@ description: Manage CI Compose deployments through its local REST API, with sele
 
 # CI Compose REST
 
+Resolve script and documentation paths relative to this canonical skill/check-out, not the caller's project directory. When used from a separate project, retain access to the CI Compose checkout and identify its path; the repository-discovery loader alone is not a portable skill bundle.
+
 Use this skill only against the locally running CI Compose server. Read `../../LOCAL_REST_ENDPOINTS.md` before selecting an endpoint.
 
 ## Scope boundary — enforce this
@@ -31,6 +33,8 @@ When a request is outside this boundary, do not call an OCI command or API. Repl
 4. Require the user to select one returned compartment. Use only that configuration's `compartmentId` for Object Storage, FSS, and Container Instance requests. For log reads, require the configuration's `logGroupId`; do not read another log group.
 
 If the user selects a different returned compartment, update the shared configuration with `PUT /api/configs/:configId` and its latest revision before making scoped calls. Use the resulting `configId` for every scoped discovery endpoint and the configuration's compartment for the deployment. Never infer a compartment or log group from a similar name. Do not reveal OCI private keys, config contents, or other secrets.
+
+Dedicated group endpoints resolve credentials and region from `configId`. Generic OCI endpoints may require the selected configuration's `region`, `profile` and `configPath` as documented in `LOCAL_REST_ENDPOINTS.md`; do not assume `configId` alone selects those values. Do not fall back silently to another profile, region or compartment.
 
 ## Networking discovery
 
@@ -80,7 +84,7 @@ For operations that CI Compose UI supports, use the same data model, discovery o
 
 For a new deployment, derive the display name from the selected configuration's `projectName`; do not invent a different base name. First list Container Instances in the selected compartment, including deleted instances. Match names case-insensitively against `^<projectName>\s*(<number>)$`, select one greater than the highest matched number, and use `<projectName> <nextNumber>`. Use `1` when no numbered deployment exists. For example, after `nginx 1` and `nginx 2`, create `nginx 3`.
 
-For an update, retain the existing deployment display name while following the create-first replacement workflow below.
+For an update, retain the existing deployment display name. Inspect `ciComposeGroup` and `ciComposeRole` first: standalone instances use the create-first replacement workflow below; managed masters use the server rolling job. Replicas cannot be edited independently.
 
 Example calls from the repository root:
 
@@ -111,6 +115,8 @@ For PowerShell use `-Query 'key=value&other=value'`, `-QueryJson`, `-BodyJson`, 
 
 ## Create and update deployments
 
+First identify whether the target is standalone, a managed master, or a replica from its actual tags. Do not infer roles from display names. The create-first/manual-delete instructions in this section apply only to standalone instances. For managed masters, follow **Managed master updates** below; never manually delete the original or clone managed tags/controller containers.
+
 There is no in-place deployment update. Match CI Compose UI behavior:
 
 - **Create:** complete the input preflight below, validate the complete payload, show the target compartment, Container Instance name, resources, FSS mounts, and tags, then obtain explicit confirmation before `POST /api/oci/container-instances`.
@@ -118,7 +124,7 @@ There is no in-place deployment update. Match CI Compose UI behavior:
 
 For a standalone delete request, always ask an explicit `Are you sure you want to delete <instance name>?` confirmation before calling `DELETE /api/oci/container-instances/:instanceId`.
 
-Do not restart or stop a Container Instance as a substitute for an update. Do not delete a deployment except after its replacement configuration has been saved successfully and the replacement create request succeeded, or after explicit confirmation for a standalone delete request.
+Standalone Restart/Stop does not apply edited deployment settings. Managed Restart may refresh images at the existing references through the rolling path described below; configuration and environment changes require master Edit → Save. Managed deletion uses the confirmed group job, never the standalone replacement/delete sequence.
 
 Before any deployment containing `OCI_FSS_FILE_SYSTEM`, use only the allowed FSS discovery routes to confirm the selected export is active and read-write, the mount target is active, and the payload contains matching mount target, export, subnet, and `volumeMounts` values. If these checks cannot be completed within the allowed scope, stop and report the missing information.
 
@@ -155,9 +161,17 @@ The current UI uses the shared dynamic group policies in **Policies Setup**, inc
 
 Read `../../docs/AUTOSCALING.md` before operating this feature. `projectResources.autoscaling` is the shared template. Save it with the latest revision before creating a master; include `configId` and the exact reviewed `autoscaling` settings in the create request. Load balancing can be enabled with `scaleOutEnabled: false` for a one-master LB/NLB deployment. Preserve the normal project ports/volumes/FSS model.
 
-Before creation, show the controller image, LB/NLB new-or-existing target and listener/backend mapping, readiness path, replica bounds, signal/threshold/cooldown and any `automatePolicies` request. Obtain explicit confirmation covering those automated actions. The approved runtime controller may create children within those bounds without per-child chat confirmation. This does not authorize the agent to create arbitrary resources, change networking or broaden IAM.
+Before creation, show the automatically injected controller image, new group-owned LB/NLB and listener/backend mapping, readiness path, replica bounds, signal/threshold/cooldown. Do not offer arbitrary existing-LB adoption. Verify that a public LB uses a public subnet through scoped REST discovery; never open ports or modify network rules. When automatic scale-out is enabled, explain that mutable image tags can produce newer replicas than existing members; prefer immutable version tags/digests for consistent application versions. Obtain explicit confirmation covering those automated actions. The approved runtime controller may create children within those bounds without per-child chat confirmation. This does not authorize the agent to create arbitrary resources, change networking or broaden IAM.
 
-Use only the documented dedicated REST routes to read master status, pause/resume or request Add replica. Children never receive the controller. Runtime state is discovered from OCI resources and reserved tags, not Object Storage. Never manually copy group/controller tags or containers. Managed master Edit → Save uses the version-2 rolling engine described in `docs/ROLLING_UPDATES.md`: retain group and LB, drain/delete/recreate each member, and use local checkpoints. Do not manually write master tags or stop the master as an intermediate step. Ordinary duplicate/restore still must not copy managed metadata.
+Use dedicated REST routes for live status, deployment configuration and confirmed group operations. Do not use legacy pause/resume, Add replica, single-child scale-down or disable endpoints for runtime groups. Children contain every application container and sidecar from the master, including LogWriter, except the controller. Let the server build these templates; do not manually copy group/controller tags or containers. Runtime state is discovered from OCI resources and reserved tags, not Object Storage.
+
+### Managed master updates
+
+Read `../../docs/ROLLING_UPDATES.md`. Fetch the scoped master `/autoscaling/configuration` and live status before building a replacement. Save reviewed `projectResources` with the latest revision, then POST `/api/oci/container-instances?configId=...` with the application/sidecar payload and `redeployMasterId`. Omit managed tags and the controller; the server injects them. To apply saved bounds/drain settings, include matching `autoscalingBounds: {minReplicas,maxReplicas,scaleOutEnabled,drainSeconds}`; for saved measurement/cooldown changes include matching `autoscalingPolicy: {signal,cooldownSeconds}`. Existing LB/network/listener/readiness settings are retained. Merely changing the saved card does not change a running group.
+
+The response queues a job (202); it does not mean the deployment is ready. The server drains/deletes/recreates the master once and processes replicas sequentially with health checks. Follow the returned job through the selected-scope progress endpoints; never issue a separate DELETE, stop or master-tag write. Explain ephemeral-data loss, possible IP changes and interruption when no healthy serving peer is available. Do not promise uninterrupted traffic from lifecycle/health checks alone.
+
+Managed masters and replicas cannot currently be duplicated or exported to Resource Manager; both are planned. Standalone behavior remains unchanged.
 
 Controller IAM preview is read-only. Before the policy POST, show the returned exact-master rule and statements and obtain explicit confirmation; send `confirm: true`. Automatic per-master IAM setup during creation is retired; do not request or assume it. Do not call the generic IAM routes or OCI CLI. Existing conflicting policies/groups must not be overwritten. Network creation/modification and FSS infrastructure creation remain outside this skill. Whole-group deletion is permitted only through the dedicated selected-scope group-operation route after explicit confirmation of the previewed group targets.
 
@@ -166,3 +180,20 @@ Master Delete in CI Compose 2.0 removes the entire group. Preview with `GET /api
 To remove autoscaling while retaining the application, persist the reviewed configuration without autoscaling and with `projectResources.removeAutoscaling:true`, then use master Edit → Save with `removeAutoscaling:true` after confirming replacement and group removal. The server validates scope and saved intent and performs the readiness/checkpoint workflow. Absence of an autoscaling template alone does not authorize removal. New enabled templates clear that intent.
 
 Runtime groups use immutable master tags and controller memory. UI snapshots and operation recovery live under `.ci-compose/`, outside shared configuration revisions. The server stamps a completed group revision once on the LB/NLB; it never updates master tags to release an operation. Apply configuration changes through master Edit → Save. There is no Actions or Dismantle UI. Observe explicit authorization before any OCI mutation.
+
+
+### Group Stop and Restart
+
+Preview `/api/oci/container-instances/:masterId/autoscaling/operation-plan?configId=...&kind=stop|restart`. Show the returned targets and restart mode, obtain confirmation for that plan, then POST `/autoscaling/operations?configId=...` with `{kind,confirm:true,planToken}`. A changed plan requires a fresh review; do not blindly resubmit a 409. Generic individual Stop/Restart/Delete are prohibited for all managed members.
+
+- **Stop:** controller first, then all replicas. LB/NLB and backend configuration remain allocated and unchanged; service is stopped.
+- **Restart, `restartMode: rolling`:** all members and the owned LB are ACTIVE. Updated controller `0.1.1` maintenance support must already be deployed. The controller acknowledges an operation marker on the LB; scaling pauses, members drain/restart/pass health checks one at a time, then scaling resumes. IDs/configuration are retained; temporary LB maintenance/drain changes are expected. Image references stay the same but mutable-tag contents may refresh. Ephemeral data is lost. Do not use this to apply edited environment/configuration values.
+- **Restart, `restartMode: power`:** stopped/mixed-state groups or no ACTIVE LB. Controller-first stop, replicas-first/master-last start. Explain service interruption; this is not a rolling image-refresh guarantee.
+
+### Progress and recovery
+
+Every progress request requires the selected `configId`. GET `/api/autoscaling/rolling-updates/:jobId` until terminal status, reporting phase/error and final scoped membership/backend health. Use the returned job even while the old master is absent. A server/UI restart does not cancel the job; preserve `.ci-compose/` checkpoints. Never edit checkpoint files or clear maintenance tags manually.
+
+On failure, inspect the job and actual resources before suggesting Resume. After correction and authorization, POST the same job's `/resume`. Cancel is available only when the server reports `canCancel`; POST `/cancel` only when requested. It may clear that job's owned LB pause marker for a failed pre-drain restart. Do not assume cancellation is read-only or allowed after resource changes. A 409 indicating another job owns the group must be resolved through that job, not bypassed by another create/update.
+
+For the separate-project PHP acceptance run, use [the agent checklist](../../docs/CODEX_PHP_ACCEPTANCE.md). That cloud test is separate from local regression checks and requires explicit selected-scope deployment authorization.

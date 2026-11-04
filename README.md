@@ -224,6 +224,12 @@ skills automatically. If an updated skill does not appear in an already open
 session, restart Codex. To use the skill outside this repository, install or
 symlink the canonical skill into a user-level Codex skill location instead.
 
+For the 2.0 managed-group workflow, the skill distinguishes standalone replacement
+from server-managed rolling updates, group Stop/Restart and scale down. On
+2026-11-04, the user reported that the PHP lab worked without issues through the
+updated skill. See the [acceptance checklist and evidence scope](docs/CODEX_PHP_ACCEPTANCE.md)
+for repeat runs; individual scenarios were not independently recorded in this session.
+
 ### Prerequisites
 
 Before you begin, ensure you have:
