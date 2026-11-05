@@ -100,6 +100,16 @@ test('real deployment REST path injects exactly one controller and preserves app
   assert.equal(details.freeformTags.ciComposeRole, 'master');
   assert.equal(JSON.parse(details.containers[1].environmentVariables.CI_COMPOSE_AUTOSCALING).groupId, details.freeformTags.ciComposeGroup);
 });
+test('region discovery requires region in the selected CLI profile and does not use SDK defaults', () => {
+  for (const configured of ['us-phoenix-1',undefined]) {
+    const s=server();s.context.regionConfig={region:configured};
+    vm.runInContext('createOCIProvider = () => { throw new Error("SDK defaults must not be consulted"); }; readOCIConfig = () => regionConfig;',s.context);
+    let status=200,data;
+    s.routes.get('GET /api/oci/config/region')({query:{configPath:'/config',profile:'PHX'}},{status(code){status=code;return this;},json(value){data=value;}});
+    assert.equal(status,configured?200:404);
+    if(configured)assert.equal(data.region,configured);else assert.match(data.error,/Add region=.*\[PHX\]/);
+  }
+});
 test('unsaved settings and manually copied controller/group metadata are rejected before creation', async () => {
   const s = server(); const body = s.body(); body.autoscaling.maxReplicas = 9;
   assert.equal((await s.call(body)).code, 409);

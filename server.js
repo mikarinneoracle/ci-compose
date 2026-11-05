@@ -408,22 +408,13 @@ app.get('/api/oci/config/region', (req, res) => {
   try {
     const { configPath, profile } = getOCIRequestConfig(req);
     
-    // Create a provider for the requested config/profile
-    const requestProvider = createOCIProvider({ configPath, profile });
-    
-    // Get region from provider
-    let region;
-    try {
-      const regionObj = requestProvider.getRegion();
-      region = regionObj ? regionObj.regionId : null;
-    } catch (e) {
-      // If getRegion() fails, fall back to reading config file directly
-      const config = readOCIConfig(configPath, profile);
-      region = config ? config.region : null;
-    }
+    // The form requires an explicit region in the selected CLI profile.
+    // Do not synthesize a value from SDK/environment defaults or a saved UI region.
+    const config = readOCIConfig(configPath, profile);
+    const region = config?.region?.trim();
     
     if (!region) {
-      return res.status(404).json({ error: 'Region not found in config file' });
+      return res.status(404).json({ error: `Add region=<region-id> to [${profile}] in the OCI CLI configuration file, then click Refresh.` });
     }
     
     res.json({

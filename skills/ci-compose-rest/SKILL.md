@@ -37,6 +37,8 @@ If the user selects a different returned compartment, update the shared configur
 
 Dedicated group endpoints resolve credentials and region from `configId`. Generic OCI endpoints may require the selected configuration's `region`, `profile` and `configPath` as documented in `LOCAL_REST_ENDPOINTS.md`; do not assume `configId` alone selects those values. Do not fall back silently to another profile, region or compartment.
 
+When preparing configuration settings, read `/api/oci/config/region` with the selected CLI file/profile and use that explicit region. The UI Region dropdown is populated from this entry and cannot be edited manually. If missing, ask the user to add `region=<region-id>` to that existing CLI profile and Refresh; do not invent a default region. Refresh region before regional subnet/log discovery.
+
 ## Networking discovery
 
 Use CI Compose REST, never OCI CLI, to choose or verify deployment networking in the selected compartment:

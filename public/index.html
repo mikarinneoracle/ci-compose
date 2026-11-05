@@ -855,16 +855,16 @@
                                             </div>
                                             <div class="mb-3">
                                                 <label for="ociConfigFile" class="form-label">OCI Config File Path</label>
-                                                <input type="text" class="form-control" id="ociConfigFile" placeholder="~/.oci/config">
+                                                <input type="text" class="form-control" id="ociConfigFile" placeholder="~/.oci/config" onchange="refreshOCIConfiguration(true)">
                                                 <small class="form-text text-muted">Path to OCI configuration file</small>
                                             </div>
                                             <div class="mb-3">
                                                 <label for="ociConfigProfile" class="form-label">OCI Config Profile</label>
                                                 <div class="input-group">
-                                                    <select class="form-select" id="ociConfigProfile" onchange="loadRegionFromConfig(); loadCompartments();">
+                                                    <select class="form-select" id="ociConfigProfile" onchange="refreshOCIConfiguration()">
                                                         <option value="DEFAULT">DEFAULT</option>
                                                     </select>
-                                                    <button class="btn btn-outline-secondary" type="button" onclick="loadOCIProfiles()">
+                                                    <button class="btn btn-outline-secondary" type="button" onclick="refreshOCIConfiguration(true)">
                                                         <small>Refresh</small>
                                                     </button>
                                                 </div>
@@ -873,12 +873,14 @@
                                             <div class="mb-3">
                                                 <label for="region" class="form-label">Region</label>
                                                 <div class="input-group">
-                                                    <input type="text" class="form-control" id="region" placeholder="us-ashburn-1">
-                                                    <button class="btn btn-outline-secondary" type="button" onclick="loadRegionFromConfig()">
-                                                        <small>Load from Config</small>
+                                                    <select class="form-select" id="region" required disabled aria-describedby="regionConfigHelp">
+                                                        <option value="">Load region from the selected CLI profile...</option>
+                                                    </select>
+                                                    <button class="btn btn-outline-secondary" type="button" onclick="refreshOCIConfiguration()">
+                                                        <small>Refresh</small>
                                                     </button>
                                                 </div>
-                                                <small class="form-text text-muted">OCI Region (e.g., us-ashburn-1, us-phoenix-1) - Auto-loaded from config file when available</small>
+                                                <small class="form-text text-muted" id="regionConfigHelp">Add region=us-phoenix-1 (or your region) to the selected profile in your OCI CLI configuration file, then click Refresh.</small>
                                             </div>
                                             <div class="mb-3">
                                                 <label for="compartmentId" class="form-label">Compartment <span class="text-danger">*</span></label>

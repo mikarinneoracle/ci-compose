@@ -412,7 +412,7 @@ async function selectSavedConfiguration(id) {
     // asynchronously. Reload them for the newly selected configuration so
     // the modal never retains empty options from the previously selected one.
     await loadOCIProfiles();
-    await Promise.all([loadRegionFromConfig(), loadCompartments()]);
+    if (await loadRegionFromConfig()) await loadCompartments();
 
     // A newer selection may have completed while OCI form data was loading.
     // Never let this older selection overwrite that newer page state.
@@ -507,7 +507,11 @@ function resetConfigurationForm() {
     document.getElementById('projectName').value = '';
     document.getElementById('ociConfigFile').value = '';
     setOCIProfileValue('DEFAULT');
-    document.getElementById('region').value = '';
+    const regionSelect = document.getElementById('region');
+    regionSelect.innerHTML = '<option value="">Load region from the selected CLI profile...</option>';
+    regionSelect.disabled = true;
+    delete regionSelect.dataset.configPath;
+    delete regionSelect.dataset.profile;
     document.getElementById('compartmentId').innerHTML = '<option value="">Select a compartment...</option>';
     document.getElementById('subnetId').innerHTML = '<option value="">Select a compartment first...</option>';
     document.getElementById('logGroupId').innerHTML = '<option value="">Select a compartment first...</option>';
@@ -778,7 +782,6 @@ function loadConfiguration() {
     
     // Compartment and subnet will be set after they are loaded
     if (config.projectName) document.getElementById('projectName').value = config.projectName;
-    if (config.region) document.getElementById('region').value = config.region;
     if (config.ociConfigFile) document.getElementById('ociConfigFile').value = config.ociConfigFile;
     setOCIProfileValue(config.ociConfigProfile || 'DEFAULT');
     if (config.logGroupId) {
@@ -886,6 +889,12 @@ async function saveConfiguration() {
             return isNaN(value) ? 5 : value;
         })()
     };
+
+    const regionSelect = document.getElementById('region');
+    if (!config.region || regionSelect.disabled || regionSelect.dataset.configPath !== config.ociConfigFile || regionSelect.dataset.profile !== config.ociConfigProfile) {
+        showNotification('Add region to the selected OCI CLI profile, then click Refresh.', 'error');
+        return;
+    }
     
     // Validate required fields
     if (!config.compartmentId) {
@@ -962,6 +971,7 @@ function getCurrentOCIConfigSelection() {
 
     return {
         ...savedConfig,
+        region: document.getElementById('region') ? document.getElementById('region').value.trim() : savedConfig.region,
         ociConfigFile: configFileInput ? (configFileInput.value.trim() || '~/.oci/config') : (savedConfig.ociConfigFile || '~/.oci/config'),
         ociConfigProfile: profileInput ? (profileInput.value.trim() || 'DEFAULT') : (savedConfig.ociConfigProfile || 'DEFAULT')
     };
@@ -1389,10 +1399,7 @@ async function showConfigModal() {
     await loadOCIProfiles();
     
     // Fetch region and compartments from OCI config
-    await Promise.all([
-        loadRegionFromConfig(),
-        loadCompartments()
-    ]);
+    if (await loadRegionFromConfig()) await loadCompartments();
     
     const modal = new bootstrap.Modal(document.getElementById('configModal'));
     modal.show();
@@ -1480,9 +1487,29 @@ async function loadPoliciesCompartmentData(compartmentId) {
     );
 }
 
+let regionLoadSequence = 0;
+async function refreshOCIConfiguration(refreshProfiles = false) {
+    document.getElementById('region').disabled = true;
+    for (const id of ['compartmentId', 'subnetId', 'logGroupId']) {
+        document.getElementById(id).innerHTML = '<option value="">Refresh CLI profile and region first...</option>';
+    }
+    if (refreshProfiles) await loadOCIProfiles();
+    if (await loadRegionFromConfig()) await loadCompartments();
+}
+
 async function loadRegionFromConfig() {
+    const select = document.getElementById('region');
+    const config = getCurrentOCIConfigSelection();
+    const sequence = ++regionLoadSequence;
+    select.innerHTML = '<option value="">Loading region...</option>';
+    select.disabled = true;
+    delete select.dataset.configPath;
+    delete select.dataset.profile;
+    const isCurrent = () => {
+        const current = getCurrentOCIConfigSelection();
+        return sequence === regionLoadSequence && current.ociConfigFile === config.ociConfigFile && current.ociConfigProfile === config.ociConfigProfile;
+    };
     try {
-        const config = getCurrentOCIConfigSelection();
         const params = new URLSearchParams();
         
         if (config.ociConfigFile) {
@@ -1495,12 +1522,21 @@ async function loadRegionFromConfig() {
         const response = await fetch(`/api/oci/config/region?${params.toString()}`);
         const data = await response.json();
         
-        if (data.success && data.region) {
-            document.getElementById('region').value = data.region;
-        }
+        if (!isCurrent()) return false;
+        if (!response.ok || !data.success || !data.region) throw new Error(data.error || 'Region is missing from the selected CLI profile');
+        select.innerHTML = '';
+        const option = document.createElement('option');
+        option.value = data.region; option.textContent = data.region;
+        select.appendChild(option); select.value = data.region;
+        select.disabled = false;
+        select.dataset.configPath = config.ociConfigFile;
+        select.dataset.profile = config.ociConfigProfile;
+        return true;
     } catch (error) {
-        console.log('Could not load region from config file:', error);
-        // Silently fail - user can still manually enter region
+        if (!isCurrent()) return false;
+        select.innerHTML = '<option value="">Add region to the selected CLI profile, then Refresh</option>';
+        showNotification('Cannot load region. Add region to the selected OCI CLI profile, then click Refresh.', 'warning');
+        return false;
     }
 }
 

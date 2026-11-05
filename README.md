@@ -281,10 +281,26 @@ Once the application is running, access the Configuration menu to set up your en
 5. **Additional Settings:** Configure other settings such as:
    - OCI Config File Path (default: `~/.oci/config`)
    - OCI Config Profile (default: `DEFAULT`)
-   - Region (auto-loaded from config file when available)
+   - Region (dropdown loaded from the selected OCI CLI profile; required)
    - Auto-Reload Time (in seconds, 0 to disable)
 
 For **Dynamic Group & Policies Setup for Sidecars**, use the **Policies Setup** menu (see [Policies Setup](#policies-setup) below).
+
+The selected existing OCI CLI profile must contain an explicit `region` entry.
+For example, add or update this line inside its section, retaining the profile's
+other credentials/settings:
+
+```ini
+[DEFAULT]
+region=us-phoenix-1
+```
+
+Choose the matching **OCI Config File Path** and **OCI Config Profile**, then click
+**Refresh** beside Region. Region cannot be typed manually; the dropdown contains
+the region from that profile. Use a separate valid CLI profile for another region.
+If the entry is missing or cannot be read, configuration Save is blocked until
+Refresh succeeds. The region is loaded before refreshing compartments, subnets
+and log groups; select a subnet in that region.
 
 After completing the configuration, you can start creating and managing container instances through the web interface.
 

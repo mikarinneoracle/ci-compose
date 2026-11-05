@@ -17,7 +17,7 @@ The application listens on `http://localhost:3000` by default; set the `PORT` en
 | GET | `/api/data` | – | Sample data and a timestamp. |
 | POST | `/api/data` | JSON: `message` | Returns the received message and a timestamp. |
 | GET | `/api/oci/config/profiles` | `configPath` | Reads the profiles from the OCI configuration file. |
-| GET | `/api/oci/config/region` | `configPath`, `profile` | Returns the region for the selected profile. |
+| GET | `/api/oci/config/region` | `configPath`, `profile` | Returns the explicit `region` entry in the selected CLI profile. Missing/unreadable entries return 404 with instructions; no SDK, environment or saved-UI fallback. The configuration form loads this into a non-editable dropdown with Refresh. |
 | GET | `/api/oci/config/namespace` | OCI connection settings | Retrieves the Object Storage namespace. |
 | GET | `/api/oci/config/tenancy` | `configPath`, `profile` | Returns the tenancy OCID for the selected profile. |
 | GET | `/api/configs` | – | Lists local shared configuration metadata. |
