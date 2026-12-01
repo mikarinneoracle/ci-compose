@@ -59,9 +59,9 @@ Only routes selecting the LB listener wait for it and use its stable endpoint.
 JSON import/preview supports `HTTP_BACKEND`; use `instanceId: "DEPLOYMENT_LB"`
 for the deployment listener (no CI port is required). No Functions ID is used.
 
-Each deployment/group owns its own gateway and API deployment. Standalone Edit
-preserves the Gateway endpoint and deletes the original CI once the replacement
-CI is ACTIVE. Gateway provisioning proceeds independently and never blocks this
+Each deployment/group owns its own gateway and API deployment. Standalone Edit,
+including enabling LB on an existing CI, preserves the Gateway and API deployment
+identifiers and endpoint. It deletes the original CI once the replacement is ACTIVE. Gateway provisioning proceeds independently and never blocks this
 cleanup, including when Gateway provisioning fails. Managed Edit completes Gateway work in
 the normal rolling job. The Gateway card lists saved configurations: use
 **+ Add** in its header and each row’s pencil/trash icons to edit/remove settings.

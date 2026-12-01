@@ -347,3 +347,13 @@ test('CI create accepts independent APIGW ports alongside LB and an optional LB 
   assert.equal(s.requests.length, 1);
   assert.ok(result.data.gatewayOperation);
 });
+
+test('Edit enabling LB passes the standalone source CI to Gateway reconciliation', async () => {
+  const s = server(); configureGatewayFixture(s);
+  s.clients.containerInstancesClient.getContainerInstance = async () => ({ containerInstance: { id: 'old', displayName: 'nginx 1', compartmentId: 'compartment', freeformTags: {} } });
+  const payload = s.body(); payload.replacesInstanceId = 'old';
+  const result = await s.call(payload);
+  assert.equal(result.code, 202, JSON.stringify(result.data));
+  assert.equal(s.context.gatewayCalls[0].replacesInstanceId, 'old');
+  assert.ok(s.context.gatewayCalls[0].instance.freeformTags.ciComposeGroup);
+});

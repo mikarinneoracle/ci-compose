@@ -233,3 +233,37 @@ test('Gateway creation order survives edits and legacy checkpoints expose their 
   const restored = new DeploymentGateways(f.options);
   assert.equal(restored.list('selected')[0].createdAt, legacyTime.toISOString());
 });
+
+test('Edit enabling LB reuses the standalone Gateway and API deployment and updates their backend', async t => {
+  const f = fixture(t);
+  const original = f.enqueue(); await f.manager.wait(original);
+  const gatewayId = [...f.gateways.keys()][0], deploymentId = [...f.deployments.keys()][0];
+  const replacement = f.instance('new-master', 'new-group');
+  replacement.vnics = [{ vnicId: 'new-vnic' }];
+  f.manager.createContext = () => ({ ...f.options.createContext(), network: { getVnic: async ({ vnicId }) => ({ vnic: { privateIp: vnicId === 'new-vnic' ? '10.0.0.50' : '10.0.0.2' } }) }, loadBalancerUrl: async () => { throw new Error('Direct route must not use LB'); } });
+  const edited = f.enqueue({ instance: replacement, replacesInstanceId: 'ci-one', groupSettings: { groupId: 'new-group' } });
+  await f.manager.wait(edited);
+  assert.equal(edited.id, original.id);
+  assert.deepEqual([...f.gateways.keys()], [gatewayId]);
+  assert.deepEqual([...f.deployments.keys()], [deploymentId]);
+  assert.equal(f.calls.filter(c => c[0] === 'createGateway').length, 1);
+  assert.equal(f.calls.filter(c => c[0] === 'createDeployment').length, 1);
+  const updates = f.calls.filter(c => c[0] === 'updateDeployment');
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0][1].deploymentId, deploymentId);
+  assert.equal(updates[0][1].updateDeploymentDetails.specification.routes[0].backend.url, 'http://10.0.0.50:8080/${request.path[path]}');
+  assert.equal(edited.endpoint, original.endpoint);
+  assert.equal(edited.groupId, 'new-group');
+  assert.equal(f.manager.find('selected', 'ci-one'), undefined);
+  // Removing LB again must keep those same cloud resources too.
+  const standalone = f.instance('standalone-again');
+  await f.manager.wait(f.enqueue({ instance: standalone, replacesInstanceId: replacement.id, groupSettings: null }));
+  assert.deepEqual([...f.gateways.keys()], [gatewayId]);
+  assert.deepEqual([...f.deployments.keys()], [deploymentId]);
+});
+test('a separate new group does not adopt another deployments Gateway', async t => {
+  const f = fixture(t); await f.manager.wait(f.enqueue());
+  await f.manager.wait(f.enqueue({ instance: f.instance('other-master', 'other-group'), groupSettings: { groupId: 'other-group' } }));
+  assert.equal(f.gateways.size, 2);
+  assert.equal(f.deployments.size, 2);
+});

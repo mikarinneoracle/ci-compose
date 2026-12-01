@@ -55,7 +55,7 @@ class DeploymentGateways {
   }
   list(configId) { return [...this.records.values()].filter(r => r.configId === configId).map(r => ({ id: r.id, createdAt: r.createdAt, instanceId: r.instanceId, name: r.name, templateId: r.templateId || 'default', gatewayName: r.settings?.displayName || r.deployedSettings?.displayName, groupId: r.groupId, status: r.status, action: r.action, error: r.error, endpoint: r.endpoint, routePath: r.deployedSettings?.routes?.[0]?.path, message: r.message })); }
   matching(configId, instanceId, groupId) {
-    return [...this.records.values()].filter(r => r.configId === configId && !['deleted', 'retained'].includes(r.action) && (groupId ? r.groupId === groupId : r.instanceId === instanceId));
+    return [...this.records.values()].filter(r => r.configId === configId && !['deleted', 'retained'].includes(r.action) && (r.instanceId === instanceId || groupId && r.groupId === groupId));
   }
   find(configId, instanceId, groupId, templateId) {
     const records = this.matching(configId, instanceId, groupId);

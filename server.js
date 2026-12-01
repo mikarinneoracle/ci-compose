@@ -1847,7 +1847,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
       createContainerInstanceDetails: containerInstanceDetails
     };
 
-    const gatewayBusy = gatewayConfiguration && gatewayLifecycle.find(gatewayConfiguration.id, req.body.replacesInstanceId || '', containerInstanceDetails.freeformTags?.ciComposeGroup);
+    const gatewayBusy = gatewayConfiguration && gatewayLifecycle.find(gatewayConfiguration.id, req.body.replacesInstanceId || req.body.redeployMasterId || '', containerInstanceDetails.freeformTags?.ciComposeGroup);
     if (gatewayBusy?.status === 'running') throw new Error('Wait for the pending API Gateway deployment before editing this CI');
     createSummary = summarizeCreateContainerInstanceDetails(containerInstanceDetails);
 
@@ -1863,7 +1863,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
     let gatewayOperation;
     if (gatewayConfiguration) {
       const record = gatewayLifecycle.enqueue({ configuration: gatewayConfiguration, instance: response.containerInstance,
-        settings: gatewaySettings, replacesInstanceId: req.body.replacesInstanceId,
+        settings: gatewaySettings, replacesInstanceId: req.body.replacesInstanceId || req.body.redeployMasterId,
         groupSettings: response.containerInstance.freeformTags?.ciComposeGroup ? { ...req.body.autoscaling, groupId: response.containerInstance.freeformTags.ciComposeGroup } : null });
       if (record) gatewayOperation = { id: record.id, ...(record.ids ? { ids: record.ids } : {}), status: record.status };
     }
