@@ -58,10 +58,12 @@ IAM; shared management permissions can be reviewed in UI Policies Setup.
   operation. Gateway and route deployment are provisioned automatically after
   CI/LB readiness; there is no second apply step.
 - **Standalone Edit → Save:** include `replacesInstanceId` for the original CI.
-  The existing Gateway/endpoint is rebound to the new CI. When `gatewayOperation`
-  is returned, GET `/api/api-gateway?configId=...` until that operation is complete
-  before deleting the original through the scoped CI endpoint. Retain the
-  original on a failed/pending cutover; do not blindly create another replacement.
+  The existing Gateway/endpoint is rebound to the new CI. HTTP 202 returns
+  `replacementOperation`; server-side work waits for the replacement CI to be
+  ACTIVE and deletes the original independently of Gateway provisioning. Do not poll resources as part of Save or send a second Delete.
+  Report acceptance and let the main page show progress. Inspect scoped
+  `GET /api/replacements?configId=...` when asked for status. A failed/inactive
+  replacement CI retains the original; do not blindly create another replacement.
 - **Managed master Edit → Save:** use the normal rolling job. Gateway changes
   finish within the same operation. The owned LB provides a stable route target.
 - **Stop:** use standalone scoped Stop or the confirmed whole-group job. Gateway
@@ -71,10 +73,10 @@ IAM; shared management permissions can be reviewed in UI Policies Setup.
 - **Restart:** use the corresponding CI/group restart. Saved template edits are
   not applied by power actions. Previously deployed HTTP routes and LB traffic
   are restored. Group replicas are never operated individually.
-- **Delete:** use the existing confirmed CI/group deletion. Only Gateway/API
-  deployment resources tagged for that exact deployment and configuration are
-  removed; the API deployment is deleted before its Gateway. Other deployments'
-  endpoints and external storage remain untouched.
+- **Delete:** use the existing confirmed CI/group deletion. LB/NLB, Gateway
+  and API deployment resources remain allocated. Tell the user to delete them
+  manually in OCI when no longer needed; do not automate their deletion. See
+  [manual cleanup](../../../docs/MANUAL_NETWORK_CLEANUP.md).
 
 Status is `GET /api/api-gateway?configId=...`, returning `deployments` with owner
 ID, CI/group, status, message, endpoint and error. Persistent private checkpoints
@@ -83,10 +85,30 @@ edit/delete them to bypass an error. Bounded waits may report a failed operation
 inspect actual resources and correct the cause before CI Edit → Save. Do not
 promise uninterrupted traffic from lifecycle state alone.
 
-Removing the template takes effect on the next CI Edit → Save and removes the
-owned gateway. Existing gateway subnet/visibility and route prefix are immutable
+Removing the template takes effect on the next CI Edit → Save and detaches the
+Gateway. Its OCI resources remain allocated for manual cleanup. Existing gateway subnet/visibility and route prefix are immutable
 in this workflow; do not work around that by deleting unrelated resources.
 
 REST removal requires explicit `projectResources.removeApiGateway: true` and no
 `apiGateway` template, followed by CI Edit → Save. Omission alone preserves the
-deployed gateway. Saving a new Gateway template clears removal intent.
+deployed gateway. Explicit removal detaches it without cloud deletion. Saving a new Gateway template clears removal intent.
+
+## Multiple Gateway configurations
+
+`projectResources.apiGateway` accepts a legacy single template or an array of
+1–20 templates. Each array entry has a unique stable `id` (1–80 letters, digits,
+underscores or hyphens). Preserve IDs on edits, including rename. Use `default`
+for the original entry when converting a legacy single template to an array.
+Preserve sibling templates when adding/editing/removing one. Each entry creates
+its own Gateway/API deployment for the CI/group; removed entries are detached
+on Edit → Save and their OCI resources remain for manual cleanup.
+
+Gateway operations (`gatewayOperation.ids` or `gatewayOperation.id`) run
+independently of replacement cleanup. The server deletes the original once the
+replacement CI is ACTIVE, even if Gateway provisioning is pending or failed.
+Clients do not perform this wait or deletion; `replacementOperation` tracks
+that persisted server work. Stop/Restart/Delete
+apply to all linked entries. The card only lists saved configurations with row
+edit/remove controls and header + Add. It does not show operation messages;
+failures are written to the CI Compose server log. The scoped REST status
+endpoint remains available for diagnostics.

@@ -359,7 +359,7 @@ async function runGroupOperation(instanceId, kind) {
         const names = plan.children.map(child => child.name).join(', ') || 'none';
         const targets = `Replicas (${plan.children.length}): ${names}`;
         const text = kind === 'delete'
-            ? `Delete the entire deployment group "${plan.master.name}"?\n${targets}\n${plan.balancer ? `${plan.balancer.type.toUpperCase()}: ${plan.balancer.id}` : 'No LB/NLB found.'}\nMaster, replicas, LB/NLB and any owned API Gateway are deleted. Ephemeral data is lost; external storage and saved settings stay.`
+            ? `Delete the entire deployment group "${plan.master.name}"?\n${targets}\n${plan.balancer ? `${plan.balancer.type.toUpperCase()}: ${plan.balancer.id}` : 'No LB/NLB found.'}\nMaster and replicas are deleted. LB/NLB and API Gateway are retained; delete them manually in OCI. Ephemeral data is lost; external storage and saved settings stay.`
             : ['stop', 'restart'].includes(kind)
             ? `${kind === 'stop' ? 'Stop' : 'Restart'} the entire deployment group "${plan.master.name}"?\n${targets}\n${kind === 'restart' && plan.restartMode === 'rolling' ? 'Scaling pauses. Members restart one at a time after drain and health checks. LB and instance IDs stay.\nEphemeral data is lost. Single-instance groups have downtime; images may update.' : kind === 'stop' ? 'Controller stops first, then replicas. LB backends drain and API Gateway routes return 503. Gateway, LB and instance IDs stay.\nEphemeral data is lost. Use Restart group to start again.' : 'Controller stops first; replicas start before the master. LB traffic and API Gateway routes are restored. Gateway, LB and instance IDs stay.\nEphemeral data is lost. Service may stop; images may update.'}`
             : `Scale down "${plan.master.name}" to ${plan.minimum} instances (including master)?\nDelete ${plan.children.length} replicas: ${names}\nMaster and LB stay. Ephemeral data is lost. Auto-scaling may grow the group again.`;
@@ -394,7 +394,7 @@ async function deleteAutoscalingConfiguration() {
     const name = getConfiguration().projectName;
     const previous = configurationResources[name];
     if (!previous?.autoscaling) return;
-    if (!confirm('Remove saved LB/auto-scaling settings? Running deployments stay unchanged. Master Edit → Save returns to standalone and removes replicas, controller and LB/NLB.')) return;
+    if (!confirm('Remove saved LB/auto-scaling settings? Running deployments stay unchanged. Master Edit → Save returns to standalone and removes replicas and controller. LB/NLB is retained; delete it manually in OCI.')) return;
     configurationResources[name] = { ...previous };
     delete configurationResources[name].autoscaling;
     configurationResources[name].removeAutoscaling = true;
@@ -418,7 +418,7 @@ function renderEditAutoscalingSummary() {
     if (currentEditingInstance?.freeformTags?.ciComposeGroup && ['master', 'retired'].includes(currentEditingInstance.freeformTags.ciComposeRole)) {
         if (configurationResources[getConfiguration().projectName]?.removeAutoscaling) {
             panel.hidden = false;
-            panel.textContent = 'Save creates a standalone replacement, then deletes the old master, all replicas and LB/NLB. External storage stays; ephemeral data will be lost.';
+            panel.textContent = 'Save creates a standalone replacement, then deletes the old master and all replicas. LB/NLB is retained; delete it manually in OCI. External storage stays; ephemeral data will be lost.';
             return;
         }
         panel.hidden = false;
@@ -563,7 +563,7 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
     if (job.kind === 'rolling' || !job.kind) context.instanceId = job.replacementId || job.sourceMasterId;
     if (job.settings) context.settings = job.settings;
     if (job.status === 'complete' && ['delete','detach'].includes(job.kind)) {
-        renderLoadBalancerDetails({ ...context.data, loadBalancerId: null, loadBalancerState: 'DELETED', addresses: [], members: [], ready: 0, stale: false }, context);
+        renderLoadBalancerDetails({ ...context.data, members: [], ready: 0, stale: false }, context);
     }
     const panel = document.getElementById('loadBalancerOperationProgress');
     if (!panel) return;
@@ -608,7 +608,7 @@ function renderBalancerOperationBadge(job) {
     if (!job || rollingJobFinished(job)) return '';
     const removing = ['delete', 'detach'].includes(job.kind);
     const label = ['stop', 'restart'].includes(job.kind) ? (job.status === 'failed' ? `${job.kind === 'stop' ? 'Stop' : 'Restart'} failed` : job.kind === 'stop' ? 'Stopping group' : 'Restarting group') : job.status === 'failed' ? (removing ? 'Removal stopped' : 'Update stopped')
-        : removing ? (job.phase === 'deleting' && !job.current ? `Deleting ${job.settings?.loadBalancer?.type === 'nlb' ? 'NLB' : 'LB'}` : 'Removing group')
+        : removing ? 'Removing group'
         : ({ preflight: 'Checking', bootstrap: 'Preparing', draining: 'Draining', master: 'Replacing', creating: 'Creating', deleting: 'Deleting', health: 'Health check', finishing: 'Verifying' })[job.phase] || 'Updating';
     return `<span class="badge bg-${job.status === 'failed' ? 'warning text-dark' : 'info'}" title="Open update progress">${label}</span>`;
 }

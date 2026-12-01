@@ -82,12 +82,17 @@ test('configuration store preserves API Gateway settings across ordinary resourc
     const updated = store.update(saved.id, { ...saved, projectResources: { ...saved.projectResources, volumes: [{ name: 'data' }] } });
     assert.deepEqual(JSON.parse(JSON.stringify(store.get(saved.id).projectResources.apiGateway)), input());
     assert.equal(updated.projectResources.volumes[0].name, 'data');
+    const templates = [{ ...input(), id: 'default' }, { ...input(), id: 'second', displayName: 'Second API' }];
+    const listed = store.update(saved.id, { ...updated, projectResources: { ...updated.projectResources, apiGateway: templates } });
+    assert.deepEqual(JSON.parse(JSON.stringify(listed.projectResources.apiGateway)), templates);
+    assert.throws(() => store.update(saved.id, { ...listed, projectResources: { apiGateway: [templates[0], templates[0]] } }), /unique/);
+
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 function uiFixture() {
   const vm = require('node:vm'), fs = require('node:fs');
   const node = () => ({ innerHTML: '', textContent: '', hidden: true, replaceChildren() { this.innerHTML = ''; }, appendChild(child) { this.innerHTML += child.innerHTML || child.textContent || ''; } });
-  const panels = Object.fromEntries(['apiGatewayCardContent','apiGatewayEditButton','agStatus','agPreview'].map(id => [id, node()]));
+  const panels = Object.fromEntries(['apiGatewayCardContent','apiGatewayEditButton','agStatus','agPreview','agSave'].map(id => [id, node()]));
   const requests = [], pending = [];
   const context = vm.createContext({ URL, configurationState: { id: 'config', revision: 3 },
     configurationResources: { App: { apiGateway: input() } }, getConfiguration: () => ({ projectName: 'App' }),
@@ -99,19 +104,19 @@ function uiFixture() {
   vm.runInContext(fs.readFileSync(require.resolve('../public/js/api-gateway'), 'utf8'), context);
   return { context, panels, requests, pending, run: source => vm.runInContext(source, context) };
 }
-test('API Gateway card renders saved routes, scopes requests and escapes names', async () => {
+test('API Gateway card escapes names and does not fetch or display deployment errors', () => {
   const f = uiFixture(); f.context.configurationResources.App.apiGateway.displayName = '<img src=x>';
   f.run('renderApiGatewayCard()');
   assert.match(f.panels.apiGatewayCardContent.innerHTML, /&lt;img/); assert.doesNotMatch(f.panels.apiGatewayCardContent.innerHTML, /<img/);
-  assert.equal(f.panels.apiGatewayEditButton.textContent, 'Edit'); assert.equal(f.requests[0].url, '/api/api-gateway?configId=config');
-  f.pending[0]({ ok: true, json: async () => ({ deployments: [{ name: 'App', status: 'complete', endpoint: 'https://example.org/api' }] }) });
-  await new Promise(resolve => setImmediate(resolve)); assert.match(f.panels.agStatus.innerHTML, /https:\/\/example.org\/api/);
+  assert.equal(f.panels.apiGatewayEditButton.textContent, '+ Add');
+  assert.equal(f.requests.length, 0);
+  assert.doesNotMatch(f.panels.apiGatewayCardContent.innerHTML, /agStatus|operation failed|Creating state/);
 });
-test('late status and editor previews do not overwrite another configuration', async () => {
-  const f = uiFixture(), refresh = f.run('refreshApiGatewayStatus()');
+test('late editor options do not overwrite another configuration', async () => {
+  const f = uiFixture(), loading = f.run('showApiGatewaySettings()');
   f.context.configurationState.id = 'other';
-  f.pending[0]({ ok: true, json: async () => ({ gateway: { lifecycleState: 'ACTIVE' } }) }); await refresh;
-  assert.equal(f.panels.agStatus.innerHTML, '');
+  assert.equal(f.requests[0].url, '/api/api-gateway/options?configId=config');
+  f.pending[0]({ ok: true, json: async () => ({ subnets: [], backends: [] }) }); await loading;
   f.run("apiGatewayEditor = {scope:'old-configuration'}");
   assert.throws(() => f.run('readApiGatewayForm()'), /Configuration changed/);
 });
@@ -142,3 +147,48 @@ test('configuration name changes filter options and reject saved or submitted fo
 });
 
 test('there is no separate API Gateway deployment endpoint', async () => { const f = fixture(); assert.equal((await f.request('/apply', {})).statusCode, 404); });
+
+test('Gateway card lists each template with row edit/remove controls and leaves Add in header', () => {
+  const f = uiFixture();
+  f.context.configurationResources.App.apiGateway = [{ ...input(), id: 'one' }, { ...input(), id: 'two', displayName: 'Private API', endpointType: 'PRIVATE' }];
+  f.run('renderApiGatewayCard()');
+  const html = f.panels.apiGatewayCardContent.innerHTML;
+  assert.equal(f.panels.apiGatewayEditButton.textContent, '+ Add');
+  for (const index of [0, 1]) {
+    assert.ok(html.includes(`showApiGatewaySettings(${index})`));
+    assert.ok(html.includes(`removeApiGatewaySettings(${index})`));
+  }
+  assert.match(html, /Private API/);
+  assert.doesNotMatch(html, /Remove settings|refreshApiGatewayStatus\(\)/);
+});
+test('removing one saved gateway preserves its siblings and requires manual OCI cleanup', async () => {
+  const f = uiFixture(); const confirmations = [], snapshots = [];
+  f.context.confirm = message => { confirmations.push(message); return true; };
+  f.context.showNotification = () => {};
+  f.context.persistSharedConfiguration = async () => snapshots.push(JSON.parse(JSON.stringify(f.context.configurationResources.App)));
+  f.context.configurationResources.App.apiGateway = [{ ...input(), id: 'one' }, { ...input(), id: 'two' }];
+  await f.run('removeApiGatewaySettings(0)');
+  assert.deepEqual(snapshots[0].apiGateway.map(t => t.id), ['two']);
+  assert.equal(snapshots[0].removeApiGateway, undefined);
+  assert.match(confirmations[0], /manually in OCI/);
+  await f.run('removeApiGatewaySettings(0)');
+  assert.equal(snapshots[1].apiGateway, undefined);
+  assert.equal(snapshots[1].removeApiGateway, true);
+});
+test('saving an added or renamed gateway preserves sibling IDs and unrelated resources', async () => {
+  const f = uiFixture(); const snapshots = [];
+  f.context.configurationResources.App.ports = [{ port: 8080 }];
+  f.context.configurationResources.App.apiGateway = [{ ...input(), id: 'one' }];
+  f.context.persistSharedConfiguration = async () => snapshots.push(JSON.parse(JSON.stringify(f.context.configurationResources.App)));
+  f.context.bootstrap = { Modal: { getInstance: () => ({ hide() {} }) } };
+  f.context.showNotification = () => {};
+  f.context.settings = { ...input(), id: 'two', displayName: 'Second API' };
+  f.run("readApiGatewayForm = () => settings; apiGatewayEditor = {templateId:'two', editing:false}; apiGatewayRequest = async () => ({});");
+  await f.run('saveApiGatewaySettings()');
+  assert.deepEqual(snapshots[0].apiGateway.map(t => t.id), ['one', 'two']);
+  f.context.settings.displayName = 'Renamed API'; f.run('apiGatewayEditor.editing = true');
+  await f.run('saveApiGatewaySettings()');
+  assert.deepEqual(snapshots[1].apiGateway.map(t => t.id), ['one', 'two']);
+  assert.equal(snapshots[1].apiGateway[1].displayName, 'Renamed API');
+  assert.deepEqual(snapshots[1].ports, [{ port: 8080 }]);
+});

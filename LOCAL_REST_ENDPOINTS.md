@@ -139,7 +139,7 @@ Runtime status snapshots are stored in `.ci-compose/runtime.json` and marked `st
 | Method | Endpoint | Contract |
 | --- | --- | --- |
 | GET | `/api/oci/container-instances/:instanceId/autoscaling/operation-plan` | `configId`, `kind=delete` or `kind=scaleDown`; read-only target list and fingerprint. |
-| POST | `/api/oci/container-instances/:instanceId/autoscaling/operations` | `configId`; `{kind, confirm:true, planToken}`; returns 202 job. Delete removes master, all children and LB/NLB. Scale down drains/deletes excess replicas to the deployed minimum. |
+| POST | `/api/oci/container-instances/:instanceId/autoscaling/operations` | `configId`; `{kind, confirm:true, planToken}`; returns 202 job. Delete removes master and all children; LB/NLB and Gateway resources require manual cleanup in OCI. Scale down drains/deletes excess replicas to the deployed minimum. |
 
 Master Edit → Save with `removeAutoscaling:true` requires a saved `projectResources.removeAutoscaling:true` intent and no enabled autoscaling template. It queues a standalone replacement, health check and old-group deletion. Missing settings alone do not imply removal. These jobs share the scoped progress/Resume endpoints above and survive deletion of the original master. Saved templates and external persistent storage are retained by whole-group Delete. Legacy single-child and disable routes above are compatibility APIs, absent from the UI.
 
@@ -153,8 +153,15 @@ Operation progress is presented inside Load Balancer Details. A compact phase la
 
 Gateway settings are a CI deployment template, like LB settings. Save them as
 `projectResources.apiGateway` through the configuration API, preserving other
-resources. **CI Create** or **Edit → Save** provisions/updates the gateway and
+resources. **CI Create** or **Edit → Save** provisions/updates the gateways and
 routes automatically. No separate apply/deploy endpoint exists.
+
+`apiGateway` accepts a legacy single object or an array of 1–20 templates. Array
+entries require unique stable `id` strings (letters, digits, `_`, `-`, max 80
+characters). Preserve IDs when editing; use `default` when migrating the legacy
+single entry. Each template owns a separate Gateway/API deployment per CI/group.
+The card provides header **+ Add** and row pencil/trash controls; operation
+messages are omitted from the card and failures are written to the server log.
 
 - `GET /api/api-gateway?configId=...`: `deployments` status entries with owner ID,
   CI/group, status, message, endpoint and error.
@@ -190,16 +197,26 @@ backend URL uses the first VNIC private IP and container port. Wildcard paths
 resolve to OCI context variables. Gateway routes have no gateway authentication.
 
 All relevant CI Create/Edit/Stop/Restart/Delete calls must include selected
-`configId`. Standalone replacements also include `replacesInstanceId`; if the
-create response returns `gatewayOperation`, wait for that operation to complete
-before deleting the original. Managed rolling jobs include Gateway completion.
+`configId`. Standalone replacements also include `replacesInstanceId`. The create
+response is HTTP 202 with `replacementOperation` after acceptance. The server
+waits for the replacement CI to become ACTIVE, then deletes the original with a
+fresh ETag. Gateway work runs independently; pending/failed Gateway provisioning
+does not retain the old CI. A failed/inactive replacement CI retains the original.
+The client must not wait for resources or send a second Delete. The main-page CI
+list, requested with selected `configId`, includes `replacementOperation` for
+both affected CIs while running/failed. `GET /api/replacements?configId=...`
+returns local scoped operation summaries without OCI calls. Replacement work is
+persisted under `.ci-compose/replacements/` and resumes after server restart;
+closing or refreshing the browser does not interrupt it. Managed rolling jobs
+already include Gateway completion and old-member deletion.
 The server persists asynchronous operations in `.ci-compose/api-gateways/` and
-uses exact deployment/configuration ownership tags and ETags for cleanup/updates.
+uses exact deployment/configuration ownership tags and ETags for updates.
 
 Stop retains Gateway/LB resources: Gateway routes return 503 and LB backends are
-drained. Restart restores deployed routes/traffic. Delete removes the owned API
-deployment, Gateway and CI/group resources, including the owned LB; unrelated
-resources are retained. Removing the saved template applies on the next CI Edit
+drained. Restart restores deployed routes/traffic. Delete removes CI/group
+instances and retains LB/NLB, Gateway and API deployments. Delete retained
+resources manually in OCI; they can incur charges. See
+[manual cleanup](docs/MANUAL_NETWORK_CLEANUP.md). Removing the saved template applies on the next CI Edit
 → Save. Existing gateway subnet/visibility and API path prefix cannot be changed
 here. There is no arbitrary Gateway adoption/deletion API.
 
@@ -209,5 +226,5 @@ permissions. Allow gateway HTTPS ingress and gateway-to-backend/LB traffic in
 existing network rules. See the [complete skill workflow](skills/ci-compose-rest/references/api-gateway.md).
 
 REST removal requires explicit `projectResources.removeApiGateway: true` and no
-`apiGateway` template, followed by CI Edit → Save. Omission alone preserves the
-deployed gateway. Saving a new Gateway template clears removal intent.
+`apiGateway` template, followed by CI Edit → Save. This detaches the gateway
+without deleting its OCI resources. Omission alone preserves the deployed gateway. Saving a new Gateway template clears removal intent.

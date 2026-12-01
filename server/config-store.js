@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { normalizeSettings: normalizeApiGateway } = require('./api-gateway/model');
+const { normalizeTemplates: normalizeApiGateway } = require('./api-gateway/model');
 const { normalizeSettings } = require('./autoscaling/model');
 
 const CONFIG_DIRECTORY = path.join(__dirname, '..', '.ci-compose');

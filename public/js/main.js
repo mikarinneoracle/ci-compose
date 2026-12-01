@@ -2219,7 +2219,6 @@ function getContainerInstancesStateScope(config) {
 
 // Load and display container instances
 async function loadContainerInstances(showSpinner = false, configOverride = null) {
-    if (typeof apiGatewaySettings === 'function' && apiGatewaySettings()) void refreshApiGatewayStatus();
     const config = configOverride || getConfiguration();
     const scope = JSON.stringify({ configId: configurationState.id, state: getContainerInstancesStateScope(config) });
     // List/detail hydration may take longer than the polling interval. Join it
@@ -2267,7 +2266,7 @@ async function performContainerInstancesLoad(showSpinner = false, configOverride
     }
     
     try {
-        const params = buildQueryString({}, config);
+        const params = buildQueryString({ configId: configurationState.id }, config);
         const response = await fetch(`/api/oci/container-instances?${params}`);
         const data = await response.json();
         if (!canRender()) return;
@@ -2302,7 +2301,7 @@ async function performContainerInstancesLoad(showSpinner = false, configOverride
                 const currentStates = new Map();
                 
                 instancesWithDetails.forEach(instance => {
-                    const currentState = instance.lifecycleState || 'UNKNOWN';
+                    const currentState = (instance.lifecycleState || 'UNKNOWN') + (instance.replacementOperation ? `:${instance.replacementOperation.id}:${instance.replacementOperation.status}:${instance.replacementOperation.phase}` : '') + (instance.gatewayOperation ? `:gateway:${instance.gatewayOperation.status}` : '');
                     currentStates.set(instance.id, currentState);
                     const previousState = previousInstanceStates.get(instance.id);
                     if (previousState !== currentState) {
@@ -2520,7 +2519,13 @@ async function displayContainerInstancesWithDetails(instances, loadId = null, co
         }
         
         html += '<tr style="cursor: pointer;" onclick="showContainerInstanceDetails(\'' + instance.id + '\')">';
-        html += `<td>${getStateBadgeHtml(instance.lifecycleState)}</td>`;
+        const operation = instance.replacementOperation;
+        const operationLabel = operation?.status === 'failed' ? 'Update failed — see server log'
+            : ({ creating: 'Creating replacement', deleting: 'Removing original CI' })[operation?.phase];
+        const operationBadge = operationLabel ? `<div class="mt-1"><span class="badge bg-${operation.status === 'failed' ? 'danger' : 'info text-dark'}">${operationLabel}</span></div>` : '';
+        const gatewayStatus = instance.gatewayOperation?.status;
+        const gatewayBadge = ['running', 'failed'].includes(gatewayStatus) ? `<div class="mt-1"><span class="badge bg-${gatewayStatus === 'failed' ? 'danger' : 'info text-dark'}">${gatewayStatus === 'failed' ? 'Gateway failed — see server log' : 'Configuring Gateway'}</span></div>` : '';
+        html += `<td>${getStateBadgeHtml(instance.lifecycleState)}${operationBadge}${gatewayBadge}</td>`;
         const groupRole = instance.freeformTags?.ciComposeGroup ? instance.freeformTags.ciComposeRole : null;
         const roleLabel = groupRole === 'master' ? '<div class="mt-1"><span class="badge bg-info text-dark">Master</span></div>'
             : groupRole === 'child' ? '<div class="mt-1"><span class="badge bg-secondary">Replica</span></div>' : '';
@@ -4325,9 +4330,18 @@ async function saveCIChanges(instanceId) {
     const submitButton = document.getElementById('detailsSaveBtn');
     if (submitButton?.disabled) return;
     if (submitButton) submitButton.disabled = true;
+    const editConfigId = configurationState.id;
+    const editedInstance = currentEditingInstance;
+    let editorClosed = false;
+    const closeSubmittedEditor = () => {
+        if (editorClosed || configurationState.id !== editConfigId || currentEditingInstance !== editedInstance) return;
+        editorClosed = true;
+        // Hide first so exitEditMode does not restart this modal's refresh timer.
+        closeDetailsModal();
+        exitEditMode();
+    };
     try {
         const config = getConfiguration();
-        const editConfigId = configurationState.id;
         const editingMaster = Boolean(currentEditingInstance.freeformTags?.ciComposeGroup);
         // Get updated containers and volumes
         const containers = (window[`detailsContainers_${instanceId}`] || []).filter(container => !editingMaster || !['CIComposeAutoscaler', 'CiComposeAutoscaler'].includes(container.displayName));
@@ -4608,10 +4622,10 @@ async function saveCIChanges(instanceId) {
         
         // Confirm with user that delete/create will happen (only after validation passes)
         const autoscalingConfirmation = editAutoscaling ? ` Adds the controller and creates a ${editAutoscaling.loadBalancer.type.toUpperCase()}. ${editAutoscaling.scaleOutEnabled ? 'Automatic scale-out will be enabled.' : 'Only load balancing will be enabled.'} Set permissions in Policies Setup.` : '';
-        const gatewayConfirmation = configurationResources[config.projectName]?.apiGateway ? '\nAPI Gateway routes will be applied to this deployment. Stop suspends routes; Delete removes its gateway.\n' : '';
+        const gatewayConfirmation = configurationResources[config.projectName]?.apiGateway ? '\nAPI Gateway routes will be applied to this deployment. Stop suspends routes; Delete retains Gateway/LB resources; remove them manually in OCI.\n' : '';
         const boundsConfirmation = payload.autoscalingBounds ? `\nInstances: ${payload.autoscalingBounds.scaleOutEnabled ? `${payload.autoscalingBounds.minReplicas}–${payload.autoscalingBounds.maxReplicas}` : payload.autoscalingBounds.minReplicas} (including master). Auto-scale: ${payload.autoscalingBounds.scaleOutEnabled ? 'ON' : 'OFF'}. Drain: ${payload.autoscalingBounds.drainSeconds}s.\n` : '';
         const confirmation = payload.removeAutoscaling
-            ? 'Create a standalone replacement? Once healthy, delete the old master, all replicas and the LB/NLB. External storage stays; ephemeral data is lost. Continue?'
+            ? 'Create a standalone replacement? Once healthy, delete the old master and all replicas. LB/NLB is retained for manual deletion in OCI. External storage stays; ephemeral data is lost. Continue?'
             : editingMaster
             ? 'Apply a rolling update?\n\nReplace the master and replicas one at a time, waiting for healthy backends. Keep the LB and apply saved scaling settings. Remove excess replicas.\n\nIPs may change; ephemeral data is lost. Single-instance groups have downtime. Long connections may be interrupted.\n\nContinue?'
             : `Warning: This will create a replacement container instance with the same name, then delete the current instance. IP addresses may change and ephemeral data will be lost.${autoscalingConfirmation} Continue?`;
@@ -4638,36 +4652,16 @@ async function saveCIChanges(instanceId) {
         
         if (createData.job || createData.jobId) {
             const jobId = createData.job?.id || createData.jobId;
-            exitEditMode();
-            if (currentEditingInstance?.id === instanceId && configurationState.id === editConfigId) closeDetailsModal();
-            trackRollingUpdate(jobId, configurationState.id, createData.job);
+            closeSubmittedEditor();
+            trackRollingUpdate(jobId, editConfigId, createData.job);
             await loadContainerInstances();
             return;
         }
         if (createData.success) {
+            closeSubmittedEditor();
             (createData.warnings || []).forEach(warning => showNotification(warning, 'warning', 10000));
-            showNotification('Replacement created. Deleting old container instance...', 'info');
-            try {
-                if (createData.gatewayOperation) await waitForApiGatewayOperation(createData.gatewayOperation.id, reviewConfigId);
-                const deleteResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`, { configId: reviewConfigId }), { method: 'DELETE' });
-                const deleteData = await deleteResponse.json();
-                if (!deleteResponse.ok || !deleteData.success) throw new Error(deleteData.error || 'Deletion failed');
-            } catch (error) {
-                throw new Error(`Replacement created (${createData.data?.id || 'see instance list'}), but the original instance could not be deleted: ${error.message}. Both may still exist; check the instance list before retrying.`);
-            }
-            // Close the details modal
-            const detailsModal = bootstrap.Modal.getInstance(document.getElementById('containerInstanceModal'));
-            if (detailsModal) {
-                detailsModal.hide();
-            }
-            
-            showNotification('Container Instance edit submitted succesfully!', 'success');
-            
-            // Exit edit mode
-            exitEditMode();
-            
-            // Reload container instances
-            await loadContainerInstances();
+            showNotification('Container Instance update accepted. Follow progress on the main page.', 'success');
+            void loadContainerInstances().catch(error => console.error('Error refreshing replacement list:', error));
         } else {
             throw new Error(createData.error || 'Failed to create new container instance');
         }
@@ -4675,7 +4669,7 @@ async function saveCIChanges(instanceId) {
         console.error('Error saving CI changes:', error);
         showNotification(`Error saving changes: ${error.message}`, 'error');
         // Retain the edited template so a failed master replacement can reuse its retry token.
-        if (!currentEditingInstance?.freeformTags?.ciComposeGroup) exitEditMode();
+        if (!editorClosed && configurationState.id === editConfigId && currentEditingInstance === editedInstance && !editedInstance.freeformTags?.ciComposeGroup) exitEditMode();
     } finally {
         if (submitButton) submitButton.disabled = false;
     }

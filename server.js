@@ -1007,10 +1007,23 @@ app.get('/api/oci/container-instances', async (req, res) => {
       page = response.opcNextPage;
     } while (page);
 
-    res.json({
-      success: true,
-      data: items
-    });
+    const configuration = req.query.configId ? getConfigurationScope(req).configuration : null;
+    if (configuration && configuration.config.compartmentId !== compartmentId) throw new Error('Replacement listing is outside the selected configuration');
+    const operations = new Map();
+    for (const job of configuration ? replacementJobs.list(configuration.id) : []) {
+      operations.set(job.sourceId, job); operations.set(job.replacementId, job);
+    }
+    const gatewayStates = new Map();
+    for (const gateway of configuration ? gatewayLifecycle.list(configuration.id) : []) {
+      if (['retained', 'deleted'].includes(gateway.action) || !['running', 'failed'].includes(gateway.status)) continue;
+      if (gatewayStates.get(gateway.instanceId)?.status !== 'failed') gatewayStates.set(gateway.instanceId, { status: gateway.status });
+    }
+    res.json({ success: true, data: items.map(instance => {
+      const operation = operations.get(instance.id), gateway = gatewayStates.get(instance.id);
+      return { ...instance,
+        ...(operation && operation.status !== 'complete' ? { replacementOperation: operation } : {}),
+        ...(gateway ? { gatewayOperation: gateway } : {}) };
+    }) });
   } catch (error) {
     console.error('Error listing container instances:', error);
     res.status(500).json({ error: error.message });
@@ -1329,8 +1342,8 @@ function createGatewayClient(config) {
   const sdk = require('oci-apigateway');
   const auth = { authenticationDetailsProvider: createOCIProviderWithRegion(config) };
   const gateway = new sdk.GatewayClient(auth), deployment = new sdk.DeploymentClient(auth);
-  return Object.fromEntries([...['listGateways','createGateway','getGateway','updateGateway','deleteGateway'].map(name => [name, gateway[name].bind(gateway)]),
-    ...['listDeployments','createDeployment','getDeployment','updateDeployment','deleteDeployment'].map(name => [name, deployment[name].bind(deployment)])]);
+  return Object.fromEntries([...['listGateways','createGateway','getGateway','updateGateway'].map(name => [name, gateway[name].bind(gateway)]),
+    ...['listDeployments','createDeployment','getDeployment','updateDeployment'].map(name => [name, deployment[name].bind(deployment)])]);
 }
 const { DeploymentGateways, validateTemplate: validateGatewayTemplate } = require('./server/api-gateway/lifecycle');
 const gatewayLifecycle = new DeploymentGateways({ getConfiguration: id => configStore.get(id), createContext: configuration => {
@@ -1364,12 +1377,22 @@ async function finishGatewayResources(job) {
   await gatewayLifecycle.wait(record);
 }
 function gatewayInstanceConfiguration(req, instance) {
-  const linked = [...gatewayLifecycle.records.values()].find(r => r.instanceId === instance.id && r.action !== 'deleted');
+  const linked = [...gatewayLifecycle.records.values()].find(r => r.instanceId === instance.id && !['deleted', 'retained'].includes(r.action));
   if (!linked && !req.query.configId) return null;
   const { configuration, compartmentId } = getConfigurationScope(req);
   if (instance.compartmentId !== compartmentId || linked && linked.configId !== configuration.id) throw new Error('Gateway deployment is outside the selected configuration');
   return configuration;
 }
+const { ReplacementJobs } = require('./server/replacement-jobs');
+const replacementJobs = new ReplacementJobs({
+  getConfiguration: id => configStore.get(id),
+  createClient: configuration => createOCIClients({ configPath: configuration.config.ociConfigFile,
+    profile: configuration.config.ociConfigProfile, region: configuration.config.region }).containerInstancesClient
+});
+app.get('/api/replacements', (req, res) => {
+  try { res.json({ success: true, operations: replacementJobs.list(getConfigurationScope(req).configuration.id) }); }
+  catch (error) { res.status(error.statusCode || 400).json({ success: false, error: error.message }); }
+});
 const rollingJobs = new RollingJobs({ afterDeployment: finishGatewayResources, createContext: async job => {
   const configuration = configStore.get(job.configId);
   if (!configuration || configuration.config.compartmentId !== job.plan.settings.compartmentId || configuration.config.region !== job.plan.settings.region) {
@@ -1400,6 +1423,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
 
   try {
     const requestConfig = getOCIRequestConfig(req);
+    if (req.body.replacesInstanceId && !req.query.configId) throw new Error('Standalone replacement requires selected configId');
     if (req.query.configId) {
       gatewayConfiguration = getConfigurationScope(req).configuration;
       if (gatewayConfiguration.projectResources?.removeApiGateway === true) gatewaySettings = null;
@@ -1409,6 +1433,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
           configPath: gatewayConfiguration.config.ociConfigFile || requestConfig.configPath,
           profile: gatewayConfiguration.config.ociConfigProfile || requestConfig.profile });
       }
+      if (req.body.replacesInstanceId || req.body.redeployMasterId) replacementJobs.assertIdle(gatewayConfiguration.id, req.body.replacesInstanceId || req.body.redeployMasterId);
       if (req.body.replacesInstanceId) {
         const { containerInstance: old } = await createOCIClients(requestConfig).containerInstancesClient.getContainerInstance({ containerInstanceId: req.body.replacesInstanceId });
         if (old.compartmentId !== req.body.compartmentId || old.displayName !== req.body.displayName || old.freeformTags?.ciComposeGroup) throw new Error('Invalid standalone replacement target');
@@ -1787,9 +1812,11 @@ app.post('/api/oci/container-instances', async (req, res) => {
       if (!require('./public/js/project-instances').matchesName(containerInstanceDetails, gatewayConfiguration.config.projectName)) throw new Error('API Gateway deployment must match the selected configuration name');
       gatewaySettings = validateGatewayTemplate(gatewayConfiguration.projectResources.apiGateway, containerInstanceDetails);
       const available = await require('./server/utils/subnet-cli').listSubnets({ ...gatewayConfiguration.config, compartmentId });
-      const subnet = available.find(s => s.id === gatewaySettings.subnetId);
-      if (!subnet || gatewaySettings.endpointType === 'PUBLIC' && subnet.prohibitPublicIpOnVnic !== false) throw new Error('Select an available API Gateway subnet; public gateways require a public subnet');
-      if (req.body.autoscaling?.enabled && gatewaySettings.routes.some(r => r.backend.port !== req.body.autoscaling.loadBalancer.backendPort)) throw new Error('API Gateway routes must use the LB backend port when load balancing is enabled');
+      for (const template of [].concat(gatewaySettings)) {
+        const subnet = available.find(s => s.id === template.subnetId);
+        if (!subnet || template.endpointType === 'PUBLIC' && subnet.prohibitPublicIpOnVnic !== false) throw new Error('Select an available API Gateway subnet; public gateways require a public subnet');
+        if (req.body.autoscaling?.enabled && template.routes.some(r => r.backend.port !== req.body.autoscaling.loadBalancer.backendPort)) throw new Error('API Gateway routes must use the LB backend port when load balancing is enabled');
+      }
     }
     let redeployPlan;
     if (redeployContext && req.body.removeAutoscaling === true) {
@@ -1834,9 +1861,14 @@ app.post('/api/oci/container-instances', async (req, res) => {
       const record = gatewayLifecycle.enqueue({ configuration: gatewayConfiguration, instance: response.containerInstance,
         settings: gatewaySettings, replacesInstanceId: req.body.replacesInstanceId,
         groupSettings: response.containerInstance.freeformTags?.ciComposeGroup ? { ...req.body.autoscaling, groupId: response.containerInstance.freeformTags.ciComposeGroup } : null });
-      if (record) gatewayOperation = { id: record.id, status: record.status };
+      if (record) gatewayOperation = { id: record.id, ...(record.ids ? { ids: record.ids } : {}), status: record.status };
     }
-    res.json({ success: true, data: response.containerInstance, ...(gatewayOperation ? { gatewayOperation } : {}) });
+    const replacementOperation = req.body.replacesInstanceId ? replacementJobs.start({
+      configuration: gatewayConfiguration, sourceId: req.body.replacesInstanceId,
+      replacement: response.containerInstance
+    }) : null;
+    res.status(replacementOperation ? 202 : 200).json({ success: true, data: response.containerInstance,
+      ...(gatewayOperation ? { gatewayOperation } : {}), ...(replacementOperation ? { replacementOperation } : {}) });
   } catch (error) {
     console.error('Error creating container instance:', error);
     if (createSummary) {

@@ -37,7 +37,16 @@ function normalizeSettings(input) {
     if (!Number.isFinite(readTimeoutInSeconds) || readTimeoutInSeconds < 0 || readTimeoutInSeconds > 300) throw new Error('Read timeout must be between 0 and 300 seconds');
     return { path, methods, backend: { type: TYPE, instanceId, ...(containerName ? { containerName } : {}), ...(port !== undefined ? { port } : {}), readTimeoutInSeconds } };
   });
-  return { displayName, subnetId, endpointType, pathPrefix, routes };
+  const id = input.id === undefined ? undefined : required(input.id, 'Gateway configuration ID');
+  if (id && !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('Invalid Gateway configuration ID');
+  return { ...(id ? { id } : {}), displayName, subnetId, endpointType, pathPrefix, routes };
+}
+function normalizeTemplates(input) {
+  if (!Array.isArray(input)) return normalizeSettings(input);
+  if (!input.length || input.length > 20) throw new Error('Configure 1–20 gateways');
+  const templates = input.map(normalizeSettings);
+  if (templates.some(t => !t?.id) || new Set(templates.map(t => t.id)).size !== templates.length) throw new Error('Gateway configuration IDs must be present and unique');
+  return templates;
 }
 async function resolveSpecification(settings, { ci, network, compartmentId, allowedInstanceIds }) {
   const instances = new Map();
@@ -67,4 +76,4 @@ async function resolveSpecification(settings, { ci, network, compartmentId, allo
   }
   return { routes };
 }
-module.exports = { normalizeSettings, resolveSpecification };
+module.exports = { normalizeSettings, normalizeTemplates, resolveSpecification };

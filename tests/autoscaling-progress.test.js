@@ -90,13 +90,13 @@ test('closing a failed operation does not hide its progress or Resume on reopeni
   const progress=f.elements.get('loadBalancerOperationProgress');assert.equal(progress.hidden,false);assert.equal(progress.querySelector('[data-resume]').hidden,false);
 });
 
-test('group removal is identified throughout preparation and uses a specific label while deleting the LB',()=>{
+test('group removal label never claims the retained LB or NLB is being deleted',()=>{
   const f=fixture();f.context.job={...f.job(),kind:'detach',phase:'health'};
   const badge=()=>vm.runInContext('renderBalancerOperationBadge(job)',f.context);
   assert.match(badge(),/Removing group/);assert.doesNotMatch(badge(),/Health check/);
   f.context.job.phase='deleting';f.context.job.current='PHP 3';assert.match(badge(),/Removing group/);
-  f.context.job.current=null;assert.match(badge(),/Deleting LB/);
-  f.context.job.settings.loadBalancer.type='nlb';assert.match(badge(),/Deleting NLB/);
+  f.context.job.current=null;assert.match(badge(),/Removing group/);
+  f.context.job.settings.loadBalancer.type='nlb';assert.match(badge(),/Removing group/);
   f.context.job.status='failed';assert.match(badge(),/Removal stopped/);
   f.context.job.status='complete';assert.equal(badge(),'');
 });

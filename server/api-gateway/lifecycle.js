@@ -16,6 +16,7 @@ function matches(actual, expected) {
   return actual === expected;
 }
 function validateTemplate(settings, details) {
+  if (Array.isArray(settings)) return require('./model').normalizeTemplates(settings).map(s => validateTemplate(s, details));
   settings = normalizeSettings(settings);
   if (!settings) return null;
   const ports = require('../../public/js/container-port-tags');
@@ -30,8 +31,8 @@ function validateTemplate(settings, details) {
   return settings;
 }
 class DeploymentGateways {
-  constructor({ directory = path.join(__dirname, '../../.ci-compose/api-gateways'), getConfiguration, createContext, delay = sleep, schedule = setImmediate }) {
-    Object.assign(this, { directory, getConfiguration, createContext, delay, schedule });
+  constructor({ directory = path.join(__dirname, '../../.ci-compose/api-gateways'), getConfiguration, createContext, delay = sleep, schedule = setImmediate, logger = console }) {
+    Object.assign(this, { directory, getConfiguration, createContext, delay, schedule, logger });
     this.records = new Map(); this.running = new Map();
     if (fs.existsSync(directory)) for (const name of fs.readdirSync(directory).filter(n => /^[a-f0-9-]{36}\.json$/.test(n))) {
       const record = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
@@ -46,11 +47,31 @@ class DeploymentGateways {
     fs.writeFileSync(file + '.tmp', JSON.stringify(record), { mode: 0o600 }); fs.renameSync(file + '.tmp', file);
     this.records.set(record.id, record);
   }
-  list(configId) { return [...this.records.values()].filter(r => r.configId === configId).map(r => ({ id: r.id, instanceId: r.instanceId, name: r.name, groupId: r.groupId, status: r.status, action: r.action, error: r.error, endpoint: r.endpoint, message: r.message })); }
-  find(configId, instanceId, groupId) { return [...this.records.values()].find(r => r.configId === configId && r.action !== 'deleted' && (groupId ? r.groupId === groupId : r.instanceId === instanceId)); }
-  enqueue({ configuration, instance, settings, replacesInstanceId, groupSettings, action = 'apply' }) {
+  list(configId) { return [...this.records.values()].filter(r => r.configId === configId).map(r => ({ id: r.id, instanceId: r.instanceId, name: r.name, templateId: r.templateId || 'default', gatewayName: r.settings?.displayName || r.deployedSettings?.displayName, groupId: r.groupId, status: r.status, action: r.action, error: r.error, endpoint: r.endpoint, message: r.message })); }
+  matching(configId, instanceId, groupId) {
+    return [...this.records.values()].filter(r => r.configId === configId && !['deleted', 'retained'].includes(r.action) && (groupId ? r.groupId === groupId : r.instanceId === instanceId));
+  }
+  find(configId, instanceId, groupId, templateId) {
+    const records = this.matching(configId, instanceId, groupId);
+    return templateId === undefined ? records.find(r => r.status === 'running') || records[0] : records.find(r => (r.templateId || 'default') === templateId);
+  }
+  enqueue(input) {
+    const { configuration, instance, replacesInstanceId, settings, action = 'apply' } = input;
+    const existing = this.matching(configuration.id, replacesInstanceId || instance.id, instance.freeformTags?.ciComposeGroup);
+    if (action === 'apply' && existing.some(r => r.status === 'running')) throw new Error('An API Gateway operation is pending for this deployment. Wait before editing.');
+    const desired = action === 'apply' && settings !== undefined
+      ? (settings == null ? [] : [].concat(require('./model').normalizeTemplates(settings)))
+      : existing.map(r => ({ ...(r.deployedSettings || r.settings), id: r.templateId || 'default' }));
+    const records = desired.map(template => this.enqueueOne({ ...input, settings: template, templateId: template.id || 'default', action }));
+    if (action === 'apply' && settings !== undefined) for (const record of existing) {
+      if (!desired.some(t => (t.id || 'default') === (record.templateId || 'default'))) records.push(this.enqueueOne({ ...input, settings: null, templateId: record.templateId || 'default' }));
+    }
+    const operations = records.filter(Boolean);
+    return operations.length > 1 ? { id: operations[0].id, ids: operations.map(r => r.id), status: 'running' } : operations[0] || null;
+  }
+  enqueueOne({ configuration, instance, settings, replacesInstanceId, groupSettings, action = 'apply', templateId = 'default' }) {
     const groupId = instance.freeformTags?.ciComposeGroup;
-    let record = this.find(configuration.id, replacesInstanceId || instance.id, groupId);
+    let record = this.find(configuration.id, replacesInstanceId || instance.id, groupId, templateId);
     if (!record && (!settings || action !== 'apply')) return null;
     if (record?.status === 'running') {
       if (['stop','delete'].includes(action) && record.action !== 'delete') {
@@ -60,7 +81,7 @@ class DeploymentGateways {
     }
     if (!record) record = { id: randomUUID(), configId: configuration.id, compartmentId: configuration.config.compartmentId, region: configuration.config.region };
     const desired = settings === undefined ? record.deployedSettings || record.settings : normalizeSettings(settings);
-    record = { ...record, instanceId: instance.id, groupId: groupId || null, name: instance.displayName,
+    record = { ...record, templateId, instanceId: instance.id, groupId: groupId || null, name: instance.displayName,
       settings: action === 'apply' ? desired : record.deployedSettings || record.settings,
       groupSettings: groupSettings === undefined ? record.groupSettings : groupSettings, action: action === 'apply' && !desired ? 'delete' : action,
       status: 'running', error: null, message: 'Waiting for deployment resources' };
@@ -68,6 +89,12 @@ class DeploymentGateways {
   }
   async wait(record) {
     if (!record) return;
+    if (record.ids) {
+      const results = await Promise.allSettled(record.ids.map(id => this.wait(this.records.get(id))));
+      const failure = results.find(r => r.status === 'rejected');
+      if (failure) throw failure.reason;
+      return;
+    }
     await this.run(record.id);
     const current = this.records.get(record.id);
     if (current.status === 'failed') throw new Error(current.error);
@@ -80,7 +107,16 @@ class DeploymentGateways {
       while (true) {
         try { await this.process(record); }
         catch (error) {
-          if (!record.nextAction) { record.status = 'failed'; record.error = error.message; record.message = 'API Gateway operation failed. Correct the issue and use CI Edit → Save.'; this.persist(record); return; }
+          if (!record.nextAction) {
+            this.logger.error('API Gateway operation failed', {
+              operationId: record.id, configId: record.configId,
+              gateway: record.settings?.displayName || record.deployedSettings?.displayName,
+              action: record.action, error: error.message
+            });
+            record.status = 'failed'; record.error = error.message;
+            record.message = 'API Gateway operation failed. Correct the issue and use CI Edit → Save.';
+            this.persist(record); return;
+          }
         }
         if (!record.nextAction) return;
         record.action = record.nextAction; delete record.nextAction;
@@ -91,6 +127,13 @@ class DeploymentGateways {
     this.running.set(id, promise); return promise;
   }
   async process(record) {
+    // CI deletion / template removal never deletes networking resources. This
+    // also handles checkpoints left by older versions while a gateway creates.
+    if (record.action === 'delete') {
+      record.action = 'retained'; record.status = 'complete'; record.error = null;
+      record.message = 'Gateway and API deployment retained. Delete them manually in OCI when no longer needed.';
+      this.persist(record); return;
+    }
     const configuration = this.getConfiguration(record.configId);
     if (!configuration || configuration.config.compartmentId !== record.compartmentId || configuration.config.region !== record.region) throw new Error('API Gateway configuration scope changed');
     const ctx = this.createContext(configuration, record.groupSettings);
@@ -111,34 +154,10 @@ class DeploymentGateways {
       return { gateway: select(gateways), deployment: select(deployments) };
     };
     let { gateway, deployment } = await resources();
-    if (['stop','delete'].includes(record.action) && record.deploymentCreateRequested && !record.deploymentDeleteRequested && !deployment) {
+    if (record.action === 'stop' && record.deploymentCreateRequested && !deployment) {
       deployment = await wait('Discovering accepted API deployment creation', async () => (await resources()).deployment);
     }
-    if (record.action === 'delete' && record.gatewayCreateRequested && !record.gatewayDeleteRequested && !gateway) {
-      gateway = await wait('Discovering accepted API Gateway creation', async () => (await resources()).gateway);
-    }
-    const absent = async fn => { try { return await fn(); } catch (e) { if (e.statusCode !== 404) throw e; return null; } };
-    if (record.action === 'delete') {
-      if (deployment) {
-        if (deployment.lifecycleState !== 'DELETING') {
-          const current = await client.getDeployment({ deploymentId: deployment.id });
-          if (!owned(current.deployment) || !current.etag) throw new Error('API deployment ownership or ETag changed before deletion');
-          record.deploymentDeleteRequested = true; this.persist(record);
-          await client.deleteDeployment({ deploymentId: deployment.id, ifMatch: current.etag });
-        }
-        await wait('Deleting API deployment', async () => { const r = await absent(() => client.getDeployment({ deploymentId: deployment.id })); return !r || r.deployment.lifecycleState === 'DELETED'; });
-      }
-      if (gateway) {
-        if (gateway.lifecycleState !== 'DELETING') {
-          const current = await client.getGateway({ gatewayId: gateway.id });
-          if (!owned(current.gateway) || !current.etag) throw new Error('API Gateway ownership or ETag changed before deletion');
-          record.gatewayDeleteRequested = true; this.persist(record);
-          await client.deleteGateway({ gatewayId: gateway.id, ifMatch: current.etag });
-        }
-        await wait('Deleting API Gateway', async () => { const r = await absent(() => client.getGateway({ gatewayId: gateway.id })); return !r || r.gateway.lifecycleState === 'DELETED'; });
-      }
-      record.action = 'deleted'; record.endpoint = null;
-    } else {
+    {
       let specification;
       if (record.action === 'stop') {
         if (!deployment) { record.status = 'complete'; record.message = 'Deployment stopped'; this.persist(record); return; }
@@ -161,7 +180,7 @@ class DeploymentGateways {
       if (!gateway) {
         if (record.action === 'stop') throw new Error('Owned gateway is missing');
         record.gatewayCreateRequested = true; this.persist(record);
-        await client.createGateway({ opcRetryToken: record.id, createGatewayDetails: { compartmentId: record.compartmentId, displayName: `${record.name} API`, subnetId: record.settings.subnetId, endpointType: record.settings.endpointType, freeformTags: tags } });
+        await client.createGateway({ opcRetryToken: record.id, createGatewayDetails: { compartmentId: record.compartmentId, displayName: record.settings.displayName, subnetId: record.settings.subnetId, endpointType: record.settings.endpointType, freeformTags: tags } });
       }
       gateway = await wait('Waiting for ACTIVE API Gateway', async () => {
         const r = (await resources()).gateway;
@@ -189,7 +208,7 @@ class DeploymentGateways {
       record.endpoint = deployment.endpoint;
     }
     if (record.action === 'apply') record.deployedSettings = structuredClone(record.settings);
-    record.status = 'complete'; record.message = record.action === 'stop' ? 'Stopped: API routes return 503; gateway retained' : record.action === 'deleted' ? 'Gateway and API deployment deleted' : 'API routes active'; this.persist(record);
+    record.status = 'complete'; record.message = record.action === 'stop' ? 'Stopped: API routes return 503; gateway retained' : 'API routes active'; this.persist(record);
   }
 }
 module.exports = { DeploymentGateways, validateTemplate, collect };

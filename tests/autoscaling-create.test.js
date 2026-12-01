@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
+const testDirectories = [];
+test.after(() => testDirectories.forEach(directory => fs.rmSync(directory, { recursive: true, force: true })));
 const { normalizeSettings, CONTROLLER_NAME } = require('../server/autoscaling/model');
 function server() {
   const routes = new Map(); const requests = []; const rollingPlans = []; const archiveEntries = [];
@@ -21,6 +23,24 @@ function server() {
   const context = vm.createContext({
     require(name) {
       if (name === 'express') return express;
+      if (name === './server/replacement-jobs') {
+        const { ReplacementJobs } = realRequire(name);
+        return { ReplacementJobs: class extends ReplacementJobs {
+          constructor(options) {
+            const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ci-create-replacement-'));
+            testDirectories.push(directory); super({ ...options, directory, schedule() {} });
+          }
+        } };
+      }
+      if (name === './server/api-gateway/lifecycle') {
+        const lifecycle = realRequire(name);
+        return { ...lifecycle, DeploymentGateways: class extends lifecycle.DeploymentGateways {
+          constructor(options) {
+            const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ci-create-gateway-'));
+            testDirectories.push(directory); super({ ...options, directory, schedule() {} });
+          }
+        } };
+      }
       if (name === './server/utils/subnet-cli') return { listSubnets: async () => [{ id: 'subnet', prohibitPublicIpOnVnic: false }] };
       if (name === 'archiver') return { ZipArchive: class extends realRequire(name).ZipArchive {
         append(content, options) { archiveEntries.push({ content, options }); return super.append(content, options); }
@@ -268,4 +288,45 @@ test('standalone Stop and Delete finish Gateway lifecycle changes before mutatin
     await route({ query: { configId: 'selected' }, params: { instanceId: 'standalone' } }, { json: value => { data = value; }, status() { return this; } });
     assert.equal(data.success, true, data.error); assert.equal(s.context.gatewayCalls[0].action, action);
   }
+});
+
+test('CI Create validates all Gateway templates and returns every operation ID', async () => {
+  const s = server(); configureGatewayFixture(s);
+  const template = s.context.scope.configuration.projectResources.apiGateway;
+  s.context.scope.configuration.projectResources.apiGateway = [{ ...template, id: 'first' }, { ...template, id: 'second', displayName: 'Second API' }];
+  vm.runInContext("gatewayLifecycle.enqueue = input => { gatewayCalls.push(input); return {id:'one', ids:['one','two'], status:'running'}; }", s.context);
+  const result = await s.call(); assert.equal(result.code, 200, result.data.error);
+  assert.deepEqual(Array.from(result.data.gatewayOperation.ids), ['one', 'two']);
+  assert.equal(s.context.gatewayCalls[0].settings.length, 2);
+  s.context.scope.configuration.projectResources.apiGateway[1].routes = [{ ...template.routes[0], backend: { ...template.routes[0].backend, port: 9090 } }];
+  const failed = await s.call(); assert.equal(failed.data.success, false);
+  assert.equal(s.requests.length, 1, 'Invalid second Gateway must fail before creating another CI');
+});
+
+test('standalone Edit Save returns 202 and a durable server operation without waiting for Gateway or deleting inline', async () => {
+  const s = server(); configureGatewayFixture(s);
+  const old = { id: 'old', displayName: 'nginx 1', compartmentId: 'compartment', freeformTags: {}, lifecycleState: 'ACTIVE' };
+  s.clients.containerInstancesClient.getContainerInstance = async () => ({ containerInstance: old });
+  const payload = s.body(); payload.replacesInstanceId = 'old';
+  const result = await s.call(payload);
+  assert.equal(result.code, 202, result.data.error);
+  assert.equal(result.data.replacementOperation.sourceId, 'old');
+  assert.equal(result.data.replacementOperation.replacementId, 'master-id');
+  assert.equal(result.data.replacementOperation.status, 'running');
+  assert.equal(s.context.gatewayCalls.length, 1, 'No inline Gateway wait');
+  assert.equal(s.requests.length, 1);
+  let status;
+  await s.routes.get('GET /api/replacements')({ query: { configId: 'selected' } }, { json: value => { status = value; } });
+  assert.equal(status.operations[0].id, result.data.replacementOperation.id);
+  s.clients.containerInstancesClient.listContainerInstances = async () => ({ containerInstanceCollection: { items: [old, { ...old, id: 'master-id' }] } });
+  vm.runInContext("gatewayLifecycle.list = () => [{ instanceId: 'master-id', status: 'running', action: 'apply' }];", s.context);
+  let listed;
+  await s.routes.get('GET /api/oci/container-instances')({ query: { configId: 'selected', compartmentId: 'compartment' } }, { json: value => { listed = value; }, status() { return this; } });
+  assert.equal(listed.data[0].replacementOperation.phase, 'creating');
+  assert.equal(listed.data[1].replacementOperation.id, result.data.replacementOperation.id);
+  assert.equal(listed.data[0].gatewayOperation, undefined);
+  assert.equal(listed.data[1].gatewayOperation.status, 'running');
+  const second = await s.call(payload);
+  assert.equal(second.data.success, false); assert.match(second.data.error, /already running/);
+  assert.equal(s.requests.length, 1, 'Repeated Save cannot create another replacement');
 });

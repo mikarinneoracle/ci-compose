@@ -127,7 +127,7 @@ async function executeOperation(engine, job, { adapter }) {
       job.replacementReady = true; engine.persist(job);
     }
     // Delete the controller first, then discover children again to include a
-    // creation accepted just before the controller was deleted. LB is last.
+    // creation accepted just before the controller was deleted. Retain the LB/NLB.
     if (!job.masterRemoved) {
       await remove(job.sourceMasterId, 'master', job.kind === 'detach', async () => {
         if (job.kind !== 'detach') return;
@@ -149,16 +149,11 @@ async function executeOperation(engine, job, { adapter }) {
       quiet = all.length ? 0 : quiet + 1;
       return quiet >= 3;
     });
-    const balancer = await getBalancer();
-    if (balancer) {
-      engine.progress(job, 'deleting', `Deleting ${settings.loadBalancer.type.toUpperCase()}`);
-      await adapter.deleteBalancer(balancer);
-      await engine.wait(job, 'Load balancer deletion', async () => { const b = await getBalancer(); return !b || b.lifecycleState === 'DELETED'; });
-    }
+    // LB/NLB remains allocated for manual cleanup in OCI.
   }
   await engine.afterDeployment?.(job);
   job.status = 'complete'; job.phase = 'complete'; job.completed = job.total; job.current = null;
-  job.message = job.kind === 'delete' ? 'Group deleted: master, replicas and LB/NLB.' : job.kind === 'detach' ? 'Group removed. The standalone application remains running.' : 'Scale down complete. The group is at its deployed minimum.';
+  job.message = job.kind === 'delete' ? 'Group deleted: master and replicas. LB/NLB and API Gateway are retained; delete them manually in OCI.' : job.kind === 'detach' ? 'Group removed. The standalone application remains running. LB/NLB is retained; delete it manually in OCI.' : 'Scale down complete. The group is at its deployed minimum.';
   job.plan.details = null; engine.persist(job);
 }
 module.exports = { operationPlan, executeOperation };

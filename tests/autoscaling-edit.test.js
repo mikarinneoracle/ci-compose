@@ -7,7 +7,7 @@ const ContainerPortTags = require('../public/js/container-port-tags');
 const main = fs.readFileSync(require.resolve('../public/js/main'), 'utf8');
 const saveSource = main.slice(main.indexOf('async function saveCIChanges('), main.indexOf('// Duplicate current Container Instance'));
 
-function fixture({ enabled = true, createFails = false, deleteFails = false, approved = true, assignedPort = 8080, rollingJob = false } = {}) {
+function fixture({ enabled = true, createFails = false, deleteFails = false, approved = true, assignedPort = 8080, rollingJob = false, gatewayOperation = null } = {}) {
   const requests = []; const notices = []; const confirmations = []; const reviews = [];
   const settings = { enabled, loadBalancer: { type: 'lb', backendPort: 8080 }, scaleOutEnabled: false, automatePolicies: false };
   const panel = { hidden: true, textContent: '' };
@@ -29,7 +29,7 @@ function fixture({ enabled = true, createFails = false, deleteFails = false, app
     fetch: async (url, options = {}) => {
       requests.push({ url, method: options.method || 'GET', body: options.body && JSON.parse(options.body) });
       const result = url.includes('/autoscaling/validate') ? { settings } : options.method === 'POST' && !url.endsWith('/validate')
-        ? rollingJob ? { success: true, job: { id: 'rolling-job', status: 'running' } } : { success: !createFails, error: createFails ? 'Create rejected' : undefined, data: { id: 'replacement' } }
+        ? rollingJob ? { success: true, job: { id: 'rolling-job', status: 'running' } } : { success: !createFails, error: createFails ? 'Create rejected' : undefined, data: { id: 'replacement' }, ...(gatewayOperation ? { gatewayOperation } : {}) }
         : { success: !(deleteFails && options.method === 'DELETE'), error: 'Deletion failed' };
       return { ok: !(deleteFails && options.method === 'DELETE'), json: async () => result };
     }
@@ -42,10 +42,11 @@ function fixture({ enabled = true, createFails = false, deleteFails = false, app
   return { context, requests, notices, confirmations, reviews, panel, saveButton, run: () => vm.runInContext("saveCIChanges('old')", context) };
 }
 
-test('Edit Save applies enabled card settings and creates replacement before deleting original', async () => {
+test('Edit Save submits the replacement and closes without browser-side deletion', async () => {
   const f = fixture(); await f.run();
   const mutations = f.requests.filter(r => r.method === 'DELETE' || r.url.includes('/container-instances?'));
-  assert.deepEqual(mutations.map(r => r.method), ['POST', 'DELETE']);
+  assert.deepEqual(mutations.map(r => r.method), ['POST']);
+  assert.equal(mutations[0].body.replacesInstanceId, 'old');
   assert.equal(mutations[0].url, '/api/oci/container-instances?configId=selected');
   assert.equal(mutations[0].body.autoscaling.enabled, true);
   assert.equal(mutations[0].body.subnetId, 'private-subnet');
@@ -58,11 +59,6 @@ test('replacement creation failure preserves original instance', async () => {
   const f = fixture({ createFails: true }); await f.run();
   assert.equal(f.requests.some(r => r.method === 'DELETE'), false);
   assert.ok(f.notices.some(n => n.includes('Create rejected')));
-});
-
-test('deletion failure identifies replacement and warns against blind retry', async () => {
-  const f = fixture({ deleteFails: true }); await f.run();
-  assert.ok(f.notices.some(n => n.includes('Replacement created (replacement)') && n.includes('Both may still exist')));
 });
 
 test('disabled card leaves ordinary Edit Save without autoscaling', async () => {
@@ -135,7 +131,7 @@ test('explicitly removed configuration uses standalone replacement confirmation 
   const request = f.requests.find(item => item.body?.redeployMasterId);
   assert.equal(request.body.removeAutoscaling,true);
   assert.match(f.confirmations.at(-1),/standalone replacement/);
-  assert.match(f.confirmations.at(-1),/all replicas and the LB\/NLB/);
+  assert.match(f.confirmations.at(-1),/all replicas\. LB\/NLB is retained for manual deletion/);
   assert.equal(f.requests.some(item=>item.method==='DELETE'),false);
 });
 
@@ -168,4 +164,23 @@ test('master editor submits the reviewed signal/cooldown policy with concise con
   assert.match(f.confirmations.at(-1), /Instances: 2–4 \(including master\)\. Auto-scale: ON/);
   assert.equal(request.body.autoscalingBounds.minReplicas, 2);
   assert.equal(f.requests.some(r => r.method === 'DELETE'), false);
+});
+
+test('standalone Save returns immediately without polling Gateways or deleting the original in the browser', async () => {
+  const operation = { id: 'one', ids: ['one', 'two'] };
+  const f = fixture({ enabled: false, gatewayOperation: operation });
+  f.context.waitForApiGatewayOperation = () => assert.fail('Save must not wait for resources');
+  await f.run();
+  assert.equal(f.notices.filter(n => n === 'details:closed').length, 1);
+  assert.equal(f.requests.some(r => r.method === 'DELETE'), false);
+  assert.ok(f.notices.some(n => /update accepted.*main page/.test(n)));
+  assert.equal(f.saveButton.disabled, false);
+});
+test('queued master Save hides the modal before leaving edit mode and does not reopen it', async () => {
+  const f = fixture({ rollingJob: true });
+  f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'group', ciComposeRole: 'master' };
+  f.context.exitEditMode = () => { f.notices.push('edit:exited'); f.context.currentEditingInstance = null; };
+  await f.run();
+  assert.equal(f.notices.filter(n => n === 'details:closed').length, 1);
+  assert.ok(f.notices.indexOf('details:closed') < f.notices.indexOf('edit:exited'));
 });

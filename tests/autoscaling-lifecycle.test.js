@@ -86,15 +86,16 @@ test('balancer-only disable freezes controller and retains all application insta
   const f = fixture(); const plan = await disablePlan(f.context);
   assert.equal(JSON.stringify(plan.summary).includes('not-in-preview'), false);
   await f.disable('balancer');
-  assert.deepEqual(f.calls, ['delete lb']); assert.equal(f.instances.length, 4);
+  assert.deepEqual(f.calls, []); assert.equal(f.instances.length, 4);
   const state = await f.context.store.read(); assert.equal(state.data.disabled, true); assert.equal(state.data.paused, true);
-  await new Controller({ ...f.context, logger: { error() {} } }).tick(); assert.deepEqual(f.calls, ['delete lb']);
+  await new Controller({ ...f.context, logger: { error() {} } }).tick(); assert.deepEqual(f.calls, []);
 });
 
-test('full dismantling creates controller-free replacement before deleting owned balancer, children and original master', async () => {
+test('full dismantling creates controller-free replacement before deleting children and original master, retaining the balancer', async () => {
   const f = fixture(); const result = await f.disable('group');
-  assert.deepEqual(f.calls, ['save config', 'create replacement', 'delete lb', 'delete child-1', 'delete child-2', 'delete master']);
+  assert.deepEqual(f.calls, ['save config', 'create replacement', 'delete child-1', 'delete child-2', 'delete master']);
   assert.equal(result.replacementId, 'replacement');
+  assert.equal(result.deletionRequested, false); assert.ok(f.balancer());
   const replacement = f.instances.find(i => i.id === 'replacement');
   assert.equal(replacement.displayName, 'App 1'); assert.equal(replacement.vnics[0].isPublicIpAssigned, true);
   assert.equal(replacement.vnics[0].privateIp, undefined); assert.equal(replacement.freeformTags[GROUP_TAG], undefined);
@@ -145,7 +146,7 @@ test('scale down refuses the master and freezes new scaling when deregistration 
   assert.equal((await f.context.store.read()).data.desired, 2);
 });
 
-for (const type of ['lb', 'nlb']) test(`${type} reconciliation and deletion reject foreign ownership and preserve backends during updates`, async () => {
+for (const type of ['lb', 'nlb']) test(`${type} reconciliation rejects foreign ownership and preserve backends during updates`, async () => {
   const f = fixture(); const settings = normalizeSettings({ ...f.context.settings, loadBalancer: { ...f.context.settings.loadBalancer, type, create: { ...f.context.settings.loadBalancer.create, protocol: type === 'nlb' ? 'TCP' : 'HTTP' } } }); settings.groupId = f.context.settings.groupId;
   const desired = loadBalancerDetails(settings); const balancer = { ...desired, id: 'lb', lifecycleState: 'ACTIVE' };
   const requests = [];
@@ -156,6 +157,6 @@ for (const type of ['lb', 'nlb']) test(`${type} reconciliation and deletion reje
   set.healthChecker.urlPath = '/wrong'; assert.equal(await adapter.reconcileBalancer(balancer), false);
   assert.deepEqual(requests[0].updateBackendSetDetails.backends, set.backends);
   balancer.freeformTags[GROUP_TAG] = 'foreign';
-  await assert.rejects(adapter.reconcileBalancer(balancer), /ownership/); await assert.rejects(adapter.deleteBalancer(balancer), /ownership/);
+  await assert.rejects(adapter.reconcileBalancer(balancer), /ownership/);
   assert.equal(requests.length, 1);
 });

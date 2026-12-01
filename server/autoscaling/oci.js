@@ -146,16 +146,6 @@ class OciAdapter {
     }
     return true;
   }
-  async deleteBalancer(balancer) {
-    if (balancer.freeformTags?.[GROUP_TAG] !== this.settings.groupId || balancer.compartmentId !== this.settings.compartmentId) {
-      throw new Error('Load balancer ownership does not match this deployment');
-    }
-    if (balancer.lifecycleState === 'DELETING') return;
-    try {
-      if (this.settings.loadBalancer.type === 'nlb') await this.balancer.deleteNetworkLoadBalancer({ networkLoadBalancerId: balancer.id });
-      else await this.balancer.deleteLoadBalancer({ loadBalancerId: balancer.id });
-    } catch (error) { if (error.statusCode !== 404) throw error; }
-  }
   async sealRevision(id, revision) {
     const response = this.settings.loadBalancer.type === 'nlb'
       ? await this.balancer.getNetworkLoadBalancer({ networkLoadBalancerId: id })

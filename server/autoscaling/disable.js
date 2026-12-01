@@ -35,7 +35,7 @@ async function disablePlan({ settings, adapter, master, configuration, store }) 
 }
 
 async function disableGroup(context, request, saveConfiguration) {
-  if (!['balancer', 'group'].includes(request.mode)) conflict('Choose balancer-only deletion or group dismantling');
+  if (!['balancer', 'group'].includes(request.mode)) conflict('Choose balancer disable or group dismantling');
   const plan = await disablePlan(context);
   if (request.planToken !== plan.summary.token) conflict('The deployment changed. Review the disable options again before confirming.');
   if (request.mode === 'group' && plan.summary.groupUnavailable) conflict(plan.summary.groupUnavailable);
@@ -63,12 +63,7 @@ async function disableGroup(context, request, saveConfiguration) {
       const children = (await adapter.listInstances()).filter(i => i.freeformTags?.[GROUP_TAG] === settings.groupId && i.freeformTags[ROLE_TAG] === 'child' && i.lifecycleState !== 'DELETED');
       if (children.some(i => !plan.summary.children.some(target => target.id === i.id))) conflict('Group membership changed. Review the new targets before continuing.');
     }
-    stage = 'delete balancer';
-    if (plan.balancer) {
-      let current;
-      try { current = await adapter.getBalancer(plan.balancer.id); } catch (error) { if (error.statusCode !== 404) throw error; }
-      if (current) await adapter.deleteBalancer(current);
-    }
+    // Retain LB/NLB for manual cleanup, including this legacy workflow.
     if (request.mode === 'group') {
       stage = 'delete replicas';
       for (const child of plan.summary.children) await adapter.deleteGroupInstance(child.id, 'child');
@@ -81,7 +76,7 @@ async function disableGroup(context, request, saveConfiguration) {
       await store.save(stopped, { fence: true });
     }
     return { disabled: true, mode: request.mode, replacementId: replacement?.id || null,
-      deletionRequested: Boolean(plan.balancer), replicaDeletionsRequested: request.mode === 'group' ? plan.summary.children.length : 0 };
+      deletionRequested: false, manualCleanupRequired: Boolean(plan.balancer), replicaDeletionsRequested: request.mode === 'group' ? plan.summary.children.length : 0 };
   } catch (error) {
     const failure = new Error(`Disable stopped at: ${stage}. ${error.message} Review the deployment before retrying.`);
     failure.statusCode = error.statusCode || 500;

@@ -55,3 +55,28 @@ test('explicit refresh paints the table even when cached lifecycle states are un
   const loading=f.load(true);await settle();assert.equal(f.renders.length,1);
   f.renders[0].finish();await loading;assert.equal(f.content.innerHTML,'ACTIVE');
 });
+
+test('replacement progress repaints on the main page even while OCI lifecycle remains ACTIVE', async () => {
+  const f = fixture(); let phase = 'creating', sent;
+  f.context.buildQueryString = params => { sent = params; return ''; };
+  f.context.fetch = async () => ({ json: async () => ({ success: true, data: [{ id: 'member', displayName: 'PHP 3', lifecycleState: 'ACTIVE', replacementOperation: { id: 'job', status: 'running', phase } }] }) });
+  const first = f.load(); await settle(); f.renders[0].finish(); await first;
+  assert.equal(sent.configId, 'selected');
+  phase = 'deleting';
+  const second = f.load(); await settle();
+  assert.equal(f.renders.length, 2);
+  assert.equal(f.renders[1].items[0].replacementOperation.phase, 'deleting');
+  f.renders[1].finish(); await second;
+});
+
+test('independent Gateway status repaints the new CI row after replacement cleanup is complete', async () => {
+  const f = fixture(); let status = 'running';
+  f.context.fetch = async () => ({ json: async () => ({ success: true, data: [{ id: 'member', displayName: 'PHP 3', lifecycleState: 'ACTIVE', gatewayOperation: { status } }] }) });
+  const first = f.load(); await settle(); f.renders[0].finish(); await first;
+  status = 'failed';
+  const second = f.load(); await settle();
+  assert.equal(f.renders.length, 2);
+  assert.equal(f.renders[1].items[0].replacementOperation, undefined);
+  assert.equal(f.renders[1].items[0].gatewayOperation.status, 'failed');
+  f.renders[1].finish(); await second;
+});

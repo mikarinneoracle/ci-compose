@@ -43,11 +43,13 @@ acceptance. When Gateway coverage is authorized for the selected configuration:
 - Save a Gateway HTTP template and verify there is no separate deploy step.
 - Create a CI/group and inspect its automatic Gateway operation to ACTIVE.
 - Edit → Save; confirm the endpoint is preserved and routes use the new CI or
-  stable owned LB. For standalone replacement, retain the original on cutover failure.
+  stable owned LB. For standalone replacement, verify the original is removed once the new CI is
+  ACTIVE, even while Gateway provisioning is pending or failed.
 - Stop: verify CIs are INACTIVE, LB backends drained and Gateway returns 503.
 - Restart: verify active/healthy backends and restored Gateway HTTP routes.
-- Delete: verify only this deployment's CI/group, LB and Gateway/API deployment
-  disappear. Other deployments and persistent storage must remain untouched.
+- Delete: verify the CI/group instances disappear, while LB/NLB and Gateway/API
+  deployment resources remain for manual cleanup in OCI. Other deployments and
+  persistent storage must remain untouched.
 
 Report lifecycle and actual traffic evidence separately. Never broaden networking
 or IAM implicitly to make acceptance pass.

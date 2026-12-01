@@ -57,17 +57,24 @@ rolling replacements retain a serving target. JSON import/preview supports
 `HTTP_BACKEND`; no Functions ID is used.
 
 Each deployment/group owns its own gateway and API deployment. Standalone Edit
-preserves the endpoint and waits for gateway cutover before deleting the original
-CI; failed cutovers retain the original. Managed Edit completes Gateway work in
-the normal rolling job. Progress/errors appear in the Gateway card and survive
-server restart through private local checkpoints.
+preserves the Gateway endpoint and deletes the original CI once the replacement
+CI is ACTIVE. Gateway provisioning proceeds independently and never blocks this
+cleanup, including when Gateway provisioning fails. Managed Edit completes Gateway work in
+the normal rolling job. The Gateway card lists saved configurations: use
+**+ Add** in its header and each row’s pencil/trash icons to edit/remove settings.
+Multiple Gateways can be configured. Operation messages are not shown on the
+card; failures are written to the CI Compose server log. Edit → Save closes the
+editor after the server accepts the replacement; Gateway cutover and original-CI
+deletion run on the server. No browser tab needs to remain open. The main-page
+CI row shows replacement creation/removal and independent Gateway progress.
+Private local checkpoints preserve work across server restarts.
 
 **Stop** retains the gateway/LB, returns 503 from gateway routes and drains LB
-backends. **Restart** restores deployed routes and LB traffic. **Delete** removes
-the CI/group and its owned Gateway/API deployment and LB; other deployments'
-resources and persistent external storage remain. Retained Gateway/LB resources
-can still incur charges while CIs are stopped. Removing saved Gateway settings
-takes effect on the next CI Edit → Save.
+backends. **Restart** restores deployed routes and LB traffic. **Delete** removes the CI/group and retains LB/NLB, API Gateway and its API
+deployment. Delete these manually in OCI when no longer needed; retained
+resources can incur charges. Removing saved Gateway settings detaches the
+Gateway on the next CI Edit → Save and also retains its cloud resources.
+See [manual cleanup](docs/MANUAL_NETWORK_CLEANUP.md).
 
 Configure API Gateway management permissions in **Policies Setup**. Gateway
 HTTPS ingress and access to backend/LB ports must already be allowed; CI Compose
@@ -124,7 +131,7 @@ The [PHP lab](labs/autoscaling-php.html) includes a rolling-restart acceptance p
 ### Rolling updates, removal and recovery
 
 - **Master Edit → Save** drains, deletes and recreates the master once, then handles replicas one at a time. Each required replacement must pass backend health checks before the update continues. At least one healthy peer is required to keep serving while a member is replaced; a one-instance group has an interruption. IP addresses may change and ephemeral data is lost.
-- **Delete on the master** previews and confirms deletion of the whole group: master/controller, replicas and LB/NLB. External persistent storage and IAM resources are retained. Replica lifecycle actions are managed through the master.
+- **Delete on the master** previews and confirms deletion of the master/controller and replicas. LB/NLB, API Gateway and API deployments remain for manual cleanup in OCI. External persistent storage and IAM resources are retained. Replica lifecycle actions are managed through the master.
 - **Return to standalone:** remove the saved LB and Auto Scaling configuration, then apply **master Edit → Save**. An ACTIVE standalone replacement is created before the old group is removed; when an LB exists it is also used to verify replacement readiness.
 - **Failed initial LB creation:** if a rolling update stops before any resource changes, use **Cancel update**, remove the saved LB configuration, and apply **Edit → Save** to return to standalone. Wait for completion before re-adding corrected settings and enabling the controller again. Merely correcting the saved subnet does not update the old controller. Follow the [step-by-step recovery procedure](docs/AUTOSCALING.md#recovering-when-the-initial-lbnlb-was-never-created).
 - **Interrupted updates:** local checkpoints survive browser reloads and CI Compose server restarts. Resume a failed operation after fixing its cause. Cancellation is available only for failed read-only preflight; it does not undo an operation that already changed resources.

@@ -103,10 +103,10 @@
                         <div class="card shadow mb-4 resource-card" id="apiGatewayCard">
                             <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
                                 <h3 class="mb-0 fs-5"><i class="bi bi-signpost-split"></i> OCI API Gateway</h3>
-                                <div class="d-flex gap-1"><button id="apiGatewayEditButton" class="btn btn-dark btn-sm" onclick="showApiGatewaySettings()">+ Add</button><button class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize API Gateway" onclick="toggleResourceCard('apiGatewayCard')"><i class="bi bi-dash-lg"></i></button></div>
+                                <button type="button" id="apiGatewayEditButton" class="btn btn-dark btn-sm" onclick="showApiGatewaySettings()">+ Add</button>
                             </div>
                             <div class="card-body" id="apiGatewayCardContent" aria-live="polite">Not configured</div>
-                            <div class="card-footer bg-light"><small class="text-muted">Settings apply with CI Create or Edit → Save, like load balancing.</small></div>
+                            <div class="card-footer bg-light"><small class="text-muted">Settings apply with CI Create or Edit → Save. Stop suspends routes. Delete Gateway resources manually in OCI.</small></div>
                         </div>
 
                         <!-- Ports Card -->

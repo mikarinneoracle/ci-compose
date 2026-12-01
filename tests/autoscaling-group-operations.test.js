@@ -60,7 +60,7 @@ test('Scale down removes highest numbered excess replicas to deployed minimum wi
   assert.equal([...f.instances.values()].filter(i=>i.lifecycleState==='ACTIVE').length,2);
   await assert.rejects(operationPlan(f.context,'scaleDown'),/above the deployed minimum/);
 });
-test('Delete removes controller first, includes a late child, deletes LB last, and resumes after a lost delete response', async t => {
+test('Delete removes controller first, includes a late child, retains LB for manual cleanup, and resumes after a lost delete response', async t => {
   const f=fixture(t), plan=await operationPlan(f.context,'delete');
   const remove=f.adapter.deleteGroupInstance; let lost=true;
   f.adapter.deleteGroupInstance=async (id,role)=>{
@@ -75,7 +75,7 @@ test('Delete removes controller first, includes a late child, deletes LB last, a
   assert.equal(f.jobs.get(job.id,'selected').status,'failed'); assert.equal(f.balancer.lifecycleState,'ACTIVE');
   const restored=new RollingJobs(f.options); restored.retry(job.id,'selected'); await restored.run(job.id);
   assert.equal(restored.get(job.id,'selected').status,'complete');
-  assert.equal(f.events.filter(e=>e==='delete:master').length,1); assert.equal(f.events[0],'delete:master'); assert.equal(f.events.at(-1),'delete:lb');
+  assert.equal(f.events.filter(e=>e==='delete:master').length,1); assert.equal(f.events[0],'delete:master'); assert.equal(f.events.includes('delete:lb'),false); assert.equal(f.balancer.lifecycleState,'ACTIVE');
   assert.ok([...f.instances.values()].every(i=>i.lifecycleState==='DELETED'));
   assert.equal(JSON.stringify(restored.get(job.id,'selected')).includes('do-not-leak'),false);
 });
@@ -88,7 +88,7 @@ test('Removing configuration creates and checks a standalone replacement before 
   assert.equal(standalone.freeformTags[GROUP_TAG],undefined); assert.equal(standalone.freeformTags[OP_TAG],job.id);
   assert.equal(standalone.containers.length,1); assert.equal(standalone.lifecycleState,'ACTIVE');
   assert.ok(f.events.findIndex(e=>e.startsWith('create:')) < f.events.indexOf('delete:master'));
-  assert.equal(f.events.at(-1),'delete:lb');
+  assert.equal(f.events.includes('delete:lb'),false); assert.equal(f.balancer.lifecycleState,'ACTIVE');
   const checkpoint=fs.readFileSync(path.join(f.options.directory,`${job.id}.json`),'utf8'); assert.equal(checkpoint.includes('do-not-leak'),false);
 });
 test('Group plans reject foreign resources and scope changes before mutations', async t => {

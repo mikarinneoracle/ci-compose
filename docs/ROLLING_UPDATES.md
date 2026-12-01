@@ -58,9 +58,9 @@ Newly created/replaced masters declare `stateMode: runtime`. Previously deployed
 
 The details view has no Actions popup, Add replica or Dismantle button. The approved controls are:
 
-- **Delete** on the master previews the master, replicas and owned LB/NLB, then requires English confirmation. It deletes the controller/master first, waits for deletion, rediscovers and deletes all owned replicas (including late controller creations), then deletes the LB/NLB last. It creates no replacement. Saved project templates and external persistent storage remain. Generic individual Delete requests reject all group members, even with the retired `preserveAutoscalingChildren` parameter.
+- **Delete** on the master previews the master, replicas and owned LB/NLB, then requires English confirmation. It deletes the controller/master first, waits for deletion, rediscovers and deletes all owned replicas (including late controller creations), and retains the LB/NLB and Gateway resources for manual deletion in OCI. It creates no replacement. Saved project templates and external persistent storage remain. Generic individual Delete requests reject all group members, even with the retired `preserveAutoscalingChildren` parameter.
 - **Scale down to minimum (N)** is in the dedicated **Load Balancer Details** modal, opened through the main-page LB row. It appears only above the deployed minimum; transitional/busy/stale or legacy groups cannot start it. Confirmation previews the highest-numbered excess children. The job checks healthy retained capacity, drains each selected child for the configured grace period, deletes it while its backend is draining, waits for deletion and removes the backend. The master and LB remain. The controller starts cooldown when it observes a shrinking group. Automatic scaling may subsequently add capacity if load persists. No new master is created. Apply Edit → Save first to upgrade legacy groups.
-- **Remove LB and Auto Scaling configuration → master Edit → Save** is the way back to a standalone application. Removal persists `projectResources.removeAutoscaling: true`; absence of a template alone does not imply removal, so an empty local template can safely recover a running group's settings. Save creates a controller-free standalone replacement, checks LB readiness, then deletes the old master, replicas and LB/NLB. It preserves external persistent storage. Enabling the configuration again clears the removal intent. A failed replacement leaves the original group intact.
+- **Remove LB and Auto Scaling configuration → master Edit → Save** is the way back to a standalone application. Removal persists `projectResources.removeAutoscaling: true`; absence of a template alone does not imply removal, so an empty local template can safely recover a running group's settings. Save creates a controller-free standalone replacement, checks LB readiness, then deletes the old master and replicas. LB/NLB remains allocated for manual cleanup in OCI. It preserves external persistent storage. Enabling the configuration again clears the removal intent. A failed replacement leaves the original group intact.
 - Replica rows direct application edits to the master and excess-capacity removal to Load Balancer Details. UI controls and the generic restart/stop/delete API refuse individual replica management.
 
 All three flows use selected-scope, private, resumable local job checkpoints and the operation section in the LB modal. Cancel only performs a read-only preview. A changed preview fingerprint rejects destructive submissions. Closing/reloading the UI does not cancel a submitted job; failed jobs require explicit Resume. Delete operations remain resumable after the master has gone. Legacy administration endpoints remain for compatibility, but the UI no longer calls their pause/resume/single-child/disable commands.
@@ -160,7 +160,7 @@ Application package/lockfile and About notice use `2.0.0-beta.1`; the controller
 
 ## Group power jobs, 2026-11-03
 
-The version-2 checkpoint engine also handles `stop` and `restart` kinds. They preview all members and require confirmation plus a matching plan token. Stop freezes the controller first, then stops all discovered replicas. Restart freezes it, cycles replicas through INACTIVE → ACTIVE one at a time and checks existing LB backend health, then starts the master last. CI Compose 2.0.2 adds owned-backend drain on Stop and undrain during power recovery. No register/deregister, instance recreation or master metadata write occurs. Gateway completion is included in the operation; Stop uses 503 routes, Restart restores HTTP, and Delete removes the owned gateway. Saved template changes are not applied by a power operation. Standalone gateway controls follow the same scoped front-door lifecycle; managed generic power calls are rejected in favor of group operations.
+The version-2 checkpoint engine also handles `stop` and `restart` kinds. They preview all members and require confirmation plus a matching plan token. Stop freezes the controller first, then stops all discovered replicas. Restart freezes it, cycles replicas through INACTIVE → ACTIVE one at a time and checks existing LB backend health, then starts the master last. CI Compose 2.0.2 adds owned-backend drain on Stop and undrain during power recovery. No register/deregister, instance recreation or master metadata write occurs. Gateway completion is included in the operation; Stop uses 503 routes, Restart restores HTTP, and Delete retains the Gateway and API deployment for manual cleanup in OCI. Saved template changes are not applied by a power operation. Standalone gateway controls follow the same scoped front-door lifecycle; managed generic power calls are rejected in favor of group operations.
 
 Each accepted power transition is recovered from its current OCI state after an ambiguous response. A persisted start-request fence prevents a successfully started child from being stopped again on Resume; the master's start fence prevents freezing it twice after a lost final-start response. Late children are appended to the private plan only after ownership validation while the controller is stopped. Failure leaves later steps untouched and remains resumable. Group restart uses existing LB health if present, otherwise ACTIVE instance state; legacy groups must upgrade through Edit → Save. Local tests cover these cases; no OCI power operation was executed during implementation, and cloud acceptance remains pending.
 
@@ -188,10 +188,24 @@ Operation launch now tracks progress in the background; only an explicit LB-row 
 Use the reviewed `2.0.2` controller and gallery sidecar references for new groups.
 Existing groups retain their saved references until an explicit Edit → Save.
 The Gateway template is applied by CI Create/Edit, not a separate deploy action.
-Standalone replacement retains the original until Gateway cutover succeeds;
+Standalone replacement deletes the original once the new CI is ACTIVE,
+independently of pending or failed Gateway work;
 managed updates finish Gateway changes inside the same resumable rolling job.
 With LB configured, the Gateway targets the stable owned listener. Group Stop
 drains backend traffic and returns Gateway 503; recovery restores both. Group
-Delete also removes the owned API deployment/Gateway, preserving other owners.
-Explicit `removeApiGateway` intent removes a gateway on the next Edit → Save;
-merely omitting a template does not delete a deployed endpoint.
+Delete retains LB/NLB and API deployment/Gateway resources for manual cleanup
+in OCI. Explicit `removeApiGateway` intent detaches the gateway on the next
+Edit → Save; its cloud resources remain. Merely omitting a template preserves
+the deployed endpoint. See [manual cleanup](MANUAL_NETWORK_CLEANUP.md).
+
+The standalone Edit → Save editor closes when replacement creation is accepted,
+matching queued managed-group updates. CI replacement and old-CI deletion
+run in a persisted server operation under `.ci-compose/replacements/`.
+Gateway work runs independently under `.ci-compose/api-gateways/`. The save
+handler returns on acceptance and the browser can be closed or refreshed.
+The main-page CI row shows replacement creation/removal and independent
+Gateway progress. `GET /api/replacements?configId=...` returns scoped operation
+summaries. Gateway provisioning never gates original-CI deletion. Gateway
+failures appear independently on the main-page replacement CI row. A failed or
+inactive replacement CI retains the original without reopening the editor.
+Gateway failures are written to the server log; no operation messages appear on the saved Gateway configuration card.

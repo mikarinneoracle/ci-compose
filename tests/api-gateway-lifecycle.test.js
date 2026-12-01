@@ -9,7 +9,7 @@ const settings = () => ({ displayName: 'App API', subnetId: 'subnet', endpointTy
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-gateway-')); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const configuration = { id: 'selected', config: { compartmentId: 'compartment', region: 'eu-frankfurt-1' } };
-  const instances = new Map(), gateways = new Map(), deployments = new Map(), calls = [];
+  const instances = new Map(), gateways = new Map(), deployments = new Map(), calls = [], errors = [];
   const instance = (id = 'ci-one', groupId) => { const i = { id, displayName: 'App 1', compartmentId: 'compartment', lifecycleState: 'ACTIVE', freeformTags: { app: '8080', ...(groupId ? { ciComposeGroup: groupId } : {}) }, containers: [{ containerId: 'app' }], vnics: [{ vnicId: 'vnic' }] }; instances.set(id, i); return i; };
   instance();
   const ci = { getContainerInstance: async ({ containerInstanceId: id }) => ({ containerInstance: instances.get(id) }), getContainer: async () => ({ container: { displayName: 'app' } }) };
@@ -26,10 +26,10 @@ function fixture(t) {
     deleteDeployment: async request => { calls.push(['deleteDeployment', request]); deployments.delete(request.deploymentId); },
     deleteGateway: async request => { calls.push(['deleteGateway', request]); gateways.delete(request.gatewayId); }
   };
-  const options = { directory, getConfiguration: () => configuration, createContext: () => ({ gateway: client, ci, network }), delay: async () => {}, schedule() {} };
+  const options = { logger: { error: (...args) => errors.push(args) }, directory, getConfiguration: () => configuration, createContext: () => ({ gateway: client, ci, network }), delay: async () => {}, schedule() {} };
   const manager = new DeploymentGateways(options);
   const enqueue = changes => manager.enqueue({ configuration, instance: instances.get('ci-one'), settings: validateTemplate(settings(), { containers: [{ displayName: 'app' }], freeformTags: { app: '8080' } }), ...changes });
-  return { manager, options, configuration, calls, instances, instance, gateways, deployments, enqueue, client, setEtag: value => { etag = value; }, staleOnce: spec => { delayed = spec; } };
+  return { manager, options, configuration, calls, errors, instances, instance, gateways, deployments, enqueue, client, setEtag: value => { etag = value; }, staleOnce: spec => { delayed = spec; } };
 }
 test('templates bind a configured port to this deployment and reject missing ports before CI creation', () => {
   const plan = validateTemplate(settings(), { containers: [{ displayName: 'app' }], freeformTags: { app: '8080' } });
@@ -46,7 +46,7 @@ test('CI create provisions gateway and routes in one operation; edit preserves g
   assert.equal(edited.id, record.id); assert.equal(edited.instanceId, 'ci-two'); assert.equal(f.gateways.size, 1);
   assert.equal(f.manager.find('selected', 'ci-one'), undefined, 'deleting replaced original must not delete the replacement gateway');
 });
-test('Stop publishes 503, Restart restores HTTP, Delete removes only owned gateway/deployment', async t => {
+test('Stop publishes 503, Restart restores HTTP, Delete retains gateway/deployment for manual cleanup', async t => {
   const f = fixture(t); await f.manager.wait(f.enqueue());
   f.gateways.set('foreign', { id: 'foreign', freeformTags: { ciComposeConfiguration: 'other' }, lifecycleState: 'ACTIVE' });
   const stopped = f.enqueue({ action: 'stop', settings: undefined }); await f.manager.wait(stopped);
@@ -55,9 +55,10 @@ test('Stop publishes 503, Restart restores HTTP, Delete removes only owned gatew
   const restarted = f.enqueue({ action: 'restart', settings: undefined }); await f.manager.wait(restarted);
   assert.equal([...f.deployments.values()][0].specification.routes[0].backend.type, 'HTTP_BACKEND');
   const deleted = f.enqueue({ action: 'delete', settings: undefined }); await f.manager.wait(deleted);
-  assert.equal(f.deployments.size, 0); assert.deepEqual([...f.gateways.keys()], ['foreign']);
-  assert.ok(f.calls.findIndex(c => c[0] === 'deleteDeployment') < f.calls.findIndex(c => c[0] === 'deleteGateway'));
-  assert.equal(f.calls.find(c => c[0] === 'deleteGateway')[1].ifMatch, 'version');
+  assert.equal(f.deployments.size, 1); assert.equal(f.gateways.size, 2);
+  assert.equal(deleted.action, 'retained');
+  assert.equal(f.manager.find('selected', 'ci-one'), undefined);
+  assert.equal(f.calls.some(c => c[0].startsWith('delete')), false);
 });
 test('group replacement reuses gateway and routes through stable LB endpoint', async t => {
   const f = fixture(t); f.options.createContext = () => ({ gateway: f.client, ci: { getContainerInstance: async () => ({ containerInstance: f.instances.get('master') }), getContainer: async () => ({ container: { displayName: 'app' } }) }, network: { getVnic: async () => ({ vnic: { privateIp: '10.0.0.9' } }) }, loadBalancerUrl: async () => 'http://10.0.0.100:80' });
@@ -72,14 +73,16 @@ test('pending operations survive server restart and duplicate submits cannot rac
   const restored = new DeploymentGateways(f.options); await restored.wait(restored.records.get(record.id));
   assert.equal(f.calls.filter(c => c[0] === 'createGateway').length, 1); assert.equal(restored.list('selected')[0].status, 'complete');
 });
-test('a removed template deletes an existing gateway on edit, without creating a new one', async t => {
+test('a removed template detaches an existing gateway on edit and retains it for manual cleanup', async t => {
   const f = fixture(t); await f.manager.wait(f.enqueue());
   const record = f.enqueue({ settings: null }); await f.manager.wait(record);
-  assert.equal(record.action, 'deleted'); assert.equal(f.gateways.size, 0);
+  assert.equal(record.action, 'retained'); assert.equal(f.gateways.size, 1); assert.equal(f.deployments.size, 1);
 });
-test('missing ETags fail closed and retain the owned resources', async t => {
+test('deletion detaches a Creating gateway without needing cloud reads, ETags or delete permissions', async t => {
   const f = fixture(t); await f.manager.wait(f.enqueue()); f.setEtag(undefined);
-  await assert.rejects(f.manager.wait(f.enqueue({ action: 'delete', settings: undefined })), /ETag/);
+  [...f.gateways.values()][0].lifecycleState = 'CREATING';
+  f.manager.createContext = () => { throw new Error('Deletion must not access OCI'); };
+  await f.manager.wait(f.enqueue({ action: 'delete', settings: undefined }));
   assert.equal(f.deployments.size, 1); assert.equal(f.gateways.size, 1);
 });
 test('scope changes do not create or delete cloud resources', async t => {
@@ -106,7 +109,7 @@ test('failed desired template changes do not prevent Stop from suspending the la
   assert.equal([...f.deployments.values()][0].specification.routes[0].backend.status, 503);
 });
 
-test('omitted Gateway settings preserve a deployed endpoint; only explicit removal deletes it', async t => {
+test('omitted Gateway settings preserve a deployed endpoint; explicit removal retains it for manual cleanup', async t => {
   const f = fixture(t); await f.manager.wait(f.enqueue());
   await f.manager.wait(f.enqueue({ settings: undefined }));
   assert.equal(f.gateways.size, 1); assert.equal(f.deployments.size, 1);
@@ -115,4 +118,54 @@ test('omitted Gateway settings preserve a deployed endpoint; only explicit remov
 test('raw current-deployment port templates also resolve after detaching a managed group', async t => {
   const f = fixture(t); await f.manager.wait(f.enqueue({ settings: settings() }));
   assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.2:8080/${request.path[path]}');
+});
+
+test('pending deletion checkpoints from an older server resume without calling OCI', async t => {
+  const f = fixture(t); await f.manager.wait(f.enqueue());
+  const pending = f.enqueue({ action: 'delete', settings: undefined });
+  const manager = new DeploymentGateways({ ...f.options, createContext() { throw new Error('Must retain resources'); } });
+  await manager.wait(manager.records.get(pending.id));
+  assert.equal(manager.list('selected')[0].action, 'retained');
+  assert.equal(manager.list('selected')[0].status, 'complete');
+  assert.equal(f.gateways.size, 1); assert.equal(f.deployments.size, 1);
+});
+
+test('multiple Gateway templates create separate resources and all follow replacement, Stop, Restart and Delete', async t => {
+  const f = fixture(t);
+  const templates = [{ ...settings(), id: 'public', displayName: 'Public API' }, { ...settings(), id: 'private', displayName: 'Private API', endpointType: 'PRIVATE' }];
+  const created = f.enqueue({ settings: templates }); await f.manager.wait(created);
+  assert.equal(created.ids.length, 2); assert.equal(f.gateways.size, 2); assert.equal(f.deployments.size, 2);
+  assert.deepEqual([...f.gateways.values()].map(g => g.displayName).sort(), ['Private API', 'Public API']);
+  const replacement = f.instance('ci-two');
+  await f.manager.wait(f.enqueue({ settings: templates, instance: replacement, replacesInstanceId: 'ci-one' }));
+  assert.equal(f.manager.matching('selected', 'ci-one').length, 0);
+  assert.equal(f.manager.matching('selected', 'ci-two').length, 2);
+  const power = action => f.enqueue({ instance: replacement, settings: undefined, action });
+  await f.manager.wait(power('stop'));
+  assert.ok([...f.deployments.values()].every(d => d.specification.routes[0].backend.status === 503));
+  await f.manager.wait(power('restart'));
+  assert.ok([...f.deployments.values()].every(d => d.specification.routes[0].backend.type === 'HTTP_BACKEND'));
+  await f.manager.wait(power('delete'));
+  assert.equal(f.manager.matching('selected', 'ci-two').length, 0);
+  assert.equal(f.gateways.size, 2); assert.equal(f.deployments.size, 2);
+});
+test('legacy single Gateway migrates into the list and removing one entry retains its cloud resources', async t => {
+  const f = fixture(t); await f.manager.wait(f.enqueue());
+  const original = f.manager.find('selected', 'ci-one');
+  const first = { ...settings(), id: 'default' }, second = { ...settings(), id: 'second', displayName: 'Second' };
+  await f.manager.wait(f.enqueue({ settings: [first, second] }));
+  assert.equal(f.gateways.size, 2); assert.equal(f.manager.find('selected', 'ci-one', undefined, 'default').id, original.id);
+  await f.manager.wait(f.enqueue({ settings: [second] }));
+  assert.equal(f.manager.find('selected', 'ci-one', undefined, 'default'), undefined);
+  assert.equal(f.manager.find('selected', 'ci-one', undefined, 'second').status, 'complete');
+  assert.equal(f.gateways.size, 2); assert.equal(f.deployments.size, 2);
+});
+test('multiple Gateway operations retain the original on any failed cutover', async t => {
+  const f = fixture(t);
+  const templates = [{ ...settings(), id: 'one' }, { ...settings(), id: 'two' }];
+  await f.manager.wait(f.enqueue({ settings: templates }));
+  templates[1].pathPrefix = '/changed';
+  await assert.rejects(f.manager.wait(f.enqueue({ settings: templates })), /path prefix/);
+  assert.equal(f.manager.matching('selected', 'ci-one').filter(r => r.status === 'failed').length, 1);
+  assert.equal(f.errors.length, 1); assert.match(f.errors[0][1].error, /path prefix/); assert.equal(f.errors[0][1].configId, 'selected');
 });
