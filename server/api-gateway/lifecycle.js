@@ -47,7 +47,7 @@ class DeploymentGateways {
     fs.writeFileSync(file + '.tmp', JSON.stringify(record), { mode: 0o600 }); fs.renameSync(file + '.tmp', file);
     this.records.set(record.id, record);
   }
-  list(configId) { return [...this.records.values()].filter(r => r.configId === configId).map(r => ({ id: r.id, instanceId: r.instanceId, name: r.name, templateId: r.templateId || 'default', gatewayName: r.settings?.displayName || r.deployedSettings?.displayName, groupId: r.groupId, status: r.status, action: r.action, error: r.error, endpoint: r.endpoint, message: r.message })); }
+  list(configId) { return [...this.records.values()].filter(r => r.configId === configId).map(r => ({ id: r.id, instanceId: r.instanceId, name: r.name, templateId: r.templateId || 'default', gatewayName: r.settings?.displayName || r.deployedSettings?.displayName, groupId: r.groupId, status: r.status, action: r.action, error: r.error, endpoint: r.endpoint, routePath: r.deployedSettings?.routes?.[0]?.path, message: r.message })); }
   matching(configId, instanceId, groupId) {
     return [...this.records.values()].filter(r => r.configId === configId && !['deleted', 'retained'].includes(r.action) && (groupId ? r.groupId === groupId : r.instanceId === instanceId));
   }

@@ -92,7 +92,7 @@ test('configuration store preserves API Gateway settings across ordinary resourc
 function uiFixture() {
   const vm = require('node:vm'), fs = require('node:fs');
   const node = () => ({ innerHTML: '', textContent: '', hidden: true, replaceChildren() { this.innerHTML = ''; }, appendChild(child) { this.innerHTML += child.innerHTML || child.textContent || ''; } });
-  const panels = Object.fromEntries(['apiGatewayCardContent','apiGatewayEditButton','agStatus','agPreview','agSave'].map(id => [id, node()]));
+  const panels = Object.fromEntries(['apiGatewayCardContent','apiGatewayEditButton','agStatus','agPreview','agSave','apiGatewayLinks_0','apiGatewayLinks_1'].map(id => [id, node()]));
   const requests = [], pending = [];
   const context = vm.createContext({ URL, configurationState: { id: 'config', revision: 3 },
     configurationResources: { App: { apiGateway: input() } }, getConfiguration: () => ({ projectName: 'App' }),
@@ -104,12 +104,12 @@ function uiFixture() {
   vm.runInContext(fs.readFileSync(require.resolve('../public/js/api-gateway'), 'utf8'), context);
   return { context, panels, requests, pending, run: source => vm.runInContext(source, context) };
 }
-test('API Gateway card escapes names and does not fetch or display deployment errors', () => {
+test('API Gateway card escapes names and fetches links without displaying deployment errors', () => {
   const f = uiFixture(); f.context.configurationResources.App.apiGateway.displayName = '<img src=x>';
   f.run('renderApiGatewayCard()');
   assert.match(f.panels.apiGatewayCardContent.innerHTML, /&lt;img/); assert.doesNotMatch(f.panels.apiGatewayCardContent.innerHTML, /<img/);
   assert.equal(f.panels.apiGatewayEditButton.textContent, '+ Add');
-  assert.equal(f.requests.length, 0);
+  assert.equal(f.requests[0].url, '/api/api-gateway?configId=config');
   assert.doesNotMatch(f.panels.apiGatewayCardContent.innerHTML, /agStatus|operation failed|Creating state/);
 });
 test('late editor options do not overwrite another configuration', async () => {
@@ -191,4 +191,29 @@ test('saving an added or renamed gateway preserves sibling IDs and unrelated res
   assert.deepEqual(snapshots[1].apiGateway.map(t => t.id), ['one', 'two']);
   assert.equal(snapshots[1].apiGateway[1].displayName, 'Renamed API');
   assert.deepEqual(snapshots[1].ports, [{ port: 8080 }]);
+});
+
+test('Gateway deployment links preserve deployment prefix and use the first concrete or wildcard route', async () => {
+  const f = uiFixture();
+  const url = data => f.run(`apiGatewayDeploymentUrl(${JSON.stringify(data)})`);
+  assert.equal(url({ endpoint: 'https://gateway.test/api', routePath: '/health' }), 'https://gateway.test/api/health');
+  assert.equal(url({ endpoint: 'https://gateway.test/api/', routePath: '/{path*}' }), 'https://gateway.test/api/');
+  assert.equal(url({ endpoint: 'https://gateway.test/api', routePath: '/items/{id}' }), 'https://gateway.test/api');
+  assert.equal(url({ endpoint: 'javascript:alert(1)' }), null);
+  const loading = f.run('refreshApiGatewayLinks()');
+  f.pending[0]({ ok: true, json: async () => ({ deployments: [
+    { name: 'App 1', endpoint: 'https://gateway.test/api', routePath: '/health', templateId: 'default' },
+    { name: 'Other', endpoint: 'https://other.test', templateId: 'other' },
+    { name: 'Retained', endpoint: 'https://old.test', action: 'retained' },
+    { name: 'Failed', status: 'failed', error: 'Do not show this error' }
+  ] }) });
+  await loading;
+  assert.match(f.panels.apiGatewayLinks_0.innerHTML, /https:\/\/gateway.test\/api\/health/);
+  assert.doesNotMatch(f.panels.apiGatewayLinks_0.innerHTML, /Other|Retained|Do not show/);
+});
+test('late Gateway link responses cannot leak into a different selected configuration', async () => {
+  const f = uiFixture(), loading = f.run('refreshApiGatewayLinks()');
+  f.context.configurationState.id = 'other';
+  f.pending[0]({ ok: true, json: async () => ({ deployments: [{ name: 'Old', endpoint: 'https://old.test' }] }) });
+  await loading; assert.equal(f.panels.apiGatewayLinks_0.innerHTML, '');
 });

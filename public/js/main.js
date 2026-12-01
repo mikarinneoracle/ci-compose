@@ -2219,6 +2219,7 @@ function getContainerInstancesStateScope(config) {
 
 // Load and display container instances
 async function loadContainerInstances(showSpinner = false, configOverride = null) {
+    if (typeof refreshApiGatewayLinks === 'function') void refreshApiGatewayLinks();
     const config = configOverride || getConfiguration();
     const scope = JSON.stringify({ configId: configurationState.id, state: getContainerInstancesStateScope(config) });
     // List/detail hydration may take longer than the polling interval. Join it

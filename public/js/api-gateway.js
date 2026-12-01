@@ -1,4 +1,5 @@
 let apiGatewayEditor = null;
+let apiGatewayLinkSequence = 0;
 function apiGatewayScope() { return JSON.stringify({ id: configurationState.id, config: getConfiguration() }); }
 function apiGatewaySettings() { return configurationResources[getConfiguration().projectName]?.apiGateway; }
 function apiGatewayTemplates() { const saved = apiGatewaySettings(); return saved ? [].concat(saved) : []; }
@@ -23,9 +24,41 @@ function renderApiGatewayCard() {
     const templates = apiGatewayTemplates();
     const add = document.getElementById('apiGatewayEditButton');
     add.textContent = '+ Add';
-    panel.innerHTML = templates.length ? templates.map((settings, index) => `<div class="d-flex justify-content-between align-items-start gap-2${index ? ' border-top pt-3 mt-3' : ''}"><div class="overflow-hidden"><strong>${escapeHtml(settings.displayName)}</strong><div class="small text-muted">${escapeHtml(settings.endpointType)} · ${settings.routes.length} routes · ${escapeHtml(settings.pathPrefix)}</div></div><div class="d-flex gap-1 flex-shrink-0"><button type="button" class="btn btn-success btn-sm" onclick="showApiGatewaySettings(${index})" title="Edit API Gateway configuration" aria-label="Edit API Gateway configuration"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="btn btn-danger btn-sm" onclick="removeApiGatewaySettings(${index})" title="Remove saved API Gateway configuration" aria-label="Remove saved API Gateway configuration"><i class="bi bi-trash" aria-hidden="true"></i></button></div></div>`).join('') : '<p class="text-muted mb-0">Not configured</p>';
+    panel.innerHTML = templates.length ? templates.map((settings, index) => `<div class="d-flex justify-content-between align-items-start gap-2${index ? ' border-top pt-3 mt-3' : ''}"><div class="overflow-hidden"><strong>${escapeHtml(settings.displayName)}</strong><div class="small text-muted">${escapeHtml(settings.endpointType)} · ${settings.routes.length} routes · ${escapeHtml(settings.pathPrefix)}</div><div id="apiGatewayLinks_${index}" class="small text-break"></div></div><div class="d-flex gap-1 flex-shrink-0"><button type="button" class="btn btn-success btn-sm" onclick="showApiGatewaySettings(${index})" title="Edit API Gateway configuration" aria-label="Edit API Gateway configuration"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="btn btn-danger btn-sm" onclick="removeApiGatewaySettings(${index})" title="Remove saved API Gateway configuration" aria-label="Remove saved API Gateway configuration"><i class="bi bi-trash" aria-hidden="true"></i></button></div></div>`).join('') : '<p class="text-muted mb-0">Not configured</p>';
 
     renderCreateApiGatewaySummary();
+    void refreshApiGatewayLinks();
+}
+function apiGatewayDeploymentUrl(deployment) {
+    try {
+        const url = new URL(deployment.endpoint);
+        if (url.protocol !== 'https:' || url.username || url.password) return null;
+        // OCI's endpoint already contains the API deployment path prefix.
+        const route = (deployment.routePath || '/').replace(/\/\{[A-Za-z_][A-Za-z0-9_-]*\*\}$/, '/');
+        if (route.startsWith('/') && !/[{}]/.test(route)) url.pathname = url.pathname.replace(/\/$/, '') + route;
+        return url.href;
+    } catch (_) { return null; }
+}
+async function refreshApiGatewayLinks() {
+    const templates = apiGatewayTemplates();
+    const sequence = ++apiGatewayLinkSequence, scope = apiGatewayScope();
+    if (!configurationState.id || !templates.length) return;
+    try {
+        const data = await apiGatewayRequest();
+        if (scope !== apiGatewayScope() || sequence !== apiGatewayLinkSequence) return;
+        templates.forEach((settings, index) => {
+            const slot = document.getElementById(`apiGatewayLinks_${index}`); if (!slot) return;
+            slot.replaceChildren();
+            for (const deployment of data.deployments || []) {
+                if ((deployment.templateId || 'default') !== apiGatewayTemplateId(settings) || ['retained', 'deleted'].includes(deployment.action)) continue;
+                const href = apiGatewayDeploymentUrl(deployment); if (!href) continue;
+                const link = document.createElement('a'); link.href = href;
+                link.target = '_blank'; link.rel = 'noopener noreferrer'; link.className = 'd-block';
+                link.textContent = `${deployment.name}: ${href}`;
+                slot.appendChild(link);
+            }
+        });
+    } catch (_) { /* Keep links quiet: operation errors belong in the server log. */ }
 }
 async function showApiGatewaySettings(index = null) {
     if (!configurationState.id) return showNotification('Save a shared configuration first.', 'warning');
