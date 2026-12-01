@@ -1,0 +1,2 @@
+# Raw scan reports can contain environment-specific registry metadata.
+/security/*.json

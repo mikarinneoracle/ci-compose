@@ -19,7 +19,7 @@ while (($line = fgets(STDIN)) !== false) {
     $json = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
     fwrite($kind === 'access' ? STDOUT : STDERR, $json);
     // Static readiness probes are frequent; retain stdout but keep the shared log focused on application traffic.
-    if (($entry['path'] ?? '') === '/ready') continue;
+    if (in_array($entry['path'] ?? '', ['/ready', '/health', '/health/'], true)) continue;
     $directory = dirname($file);
     if (!is_dir($directory)) @mkdir($directory, 0755, true);
     if (@file_put_contents($file, $json, FILE_APPEND | LOCK_EX) === false && !$warned) {

@@ -11,6 +11,7 @@ COPY lab.ini /etc/php85/conf.d/99-lab.ini
 COPY app-log.php /opt/ci-compose/app-log.php
 COPY index.php /var/www/html/index.php
 COPY ready.json /var/www/health/ready.json
+COPY health.json /var/www/health/health.json
 ENV IDLE_MS=100 APP_WORKERS=1 MAX_WAIT_MS=4000
 EXPOSE 8080
 CMD ["httpd", "-D", "FOREGROUND"]

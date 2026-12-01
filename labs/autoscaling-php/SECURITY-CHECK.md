@@ -1,8 +1,7 @@
 # Apache/PHP lab: security check, 2026-11-02
 
 Image: `mikarinneoracle/ci-compose-autoscaling-php:0.1.0` (Docker Hub).
-Original FRA OCIR copy: `fra.ocir.io/fr2nn44e4hr7/ci-compose-autoscaling-php:0.1.0`.
-Original scanned index (also retained in FRA OCIR): `sha256:8ec72daf360d5aa00aa0ba92fda09c2362922d4936ba5120ab4828558f3bbd85`.
+Original scanned index: `sha256:8ec72daf360d5aa00aa0ba92fda09c2362922d4936ba5120ab4828558f3bbd85`.
 Docker Hub `0.1.0` was updated on 2026-11-02 with the shared-volume log-path fix:
 `sha256:892def79c586f1bc8006b5b1d0a0740efa4f7053d556bb8c9c0d4ef9b0fc9a57`.
 The fix redirects Apache's global logs to stdout/stderr so an EMPTYDIR mounted
@@ -50,7 +49,8 @@ amd64 1245 ms. Static `/ready` during the load: arm64 104 ms, amd64 122 ms.
 The test also verified PHP/Apache versions, disabled uploads, replica identity
 and rejection of POST requests to `/work`.
 
-Raw reports: [arm64](security/trivy-arm64.json), [amd64](security/trivy-amd64.json).
+Raw scan reports are excluded because they contain environment-specific registry
+metadata. This document retains the historical summary and image digests.
 Scanned platform manifests:
 
 - amd64: `sha256:2e2c63c1a031f55533b2076afc8bed7fbae93fca0060690925f85682c742dfe2`

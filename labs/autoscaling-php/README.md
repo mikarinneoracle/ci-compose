@@ -1,5 +1,12 @@
 # PHP Auto-scaling -labi
 
+Tämä hakemisto sisältää CI Composen kuormitus- ja skaalaustesteihin tarkoitetun
+esimerkkisovelluksen lähdekoodin ja imagen builditiedostot. Sovellus on tarkoitettu
+labikäyttöön. Labin käyttö ei vaadi imagen rakentamista: tuo
+[compose.yaml](compose.yaml), joka käyttää alla mainittua valmista julkista imagea.
+Builditiedostot ja paikalliset testit ovat mukana sovelluksen ylläpitoa varten.
+Pidä omat tunnukset, ympäristökohtaiset asetukset ja ajolokit tämän hakemiston ulkopuolella.
+
 Selainohje: `/autoscaling-php.html`. Yksi sovelluskontti sisältää Apache 2.4.69:n
 ja PHP 8.5.12:n. LB/NLB ohjaa suoraan porttiin 8080. Controller lisätään vain
 masteriin; replikat sisältävät saman Apache/PHP-sovelluksen ilman controlleria.
@@ -18,6 +25,7 @@ Importoitava [compose.yaml](compose.yaml) on myös selainohjeen lopussa.
 | --- | --- |
 | Backend- ja readiness-portti | `8080` |
 | Readiness | `/ready`, HTTP `200` |
+| Liveness | `/health` (myös `/health/`), HTTP `200`, JSON `{"healthy":true}` |
 | Signaali | `httpProbe`, `/work` |
 | Vasteajan raja | `350` ms |
 | Peräkkäiset ylitykset | `2` yhden minuutin ikkunaa |
@@ -64,15 +72,14 @@ Kuorman lopettaminen ei poista replikoita automaattisesti. Avaa LB-riviltä
 **Delete** poistaa vahvistuksen jälkeen koko ryhmän ja LB/NLB:n. Verkon ja porttien
 avaukset ovat käyttäjän vastuulla; CI Compose ei muuta niitä.
 
-Tietoturvaversiot, tarkistuksen rajaukset ja skannausraportit:
+Tietoturvaversiot ja aiemman tarkistuksen yhteenveto ja rajaukset:
 [SECURITY-CHECK.md](SECURITY-CHECK.md).
 
-Build ja paikallinen HTTP-testi:
+Valinnainen build ja paikallinen HTTP-testi (oman koneen arkkitehtuurille):
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 --load \
-  -t mikarinneoracle/ci-compose-autoscaling-php:0.1.0 labs/autoscaling-php
-node labs/autoscaling-php/test-image.js
+docker build -t ci-compose-autoscaling-php:local labs/autoscaling-php
+node labs/autoscaling-php/test-image.js ci-compose-autoscaling-php:local
 ```
 
 ## Controllerin lokit OCI Loggingiin
@@ -148,3 +155,38 @@ Hyväksymistestit läpäisty amd64- ja arm64-imageilla: tunniste vastaa kontin o
 verkko-osoitetta, asiakkaan forwarding-headerit eivät muuta tunnistetta, ja
 work-jonotus, readiness sekä lokitus toimivat edelleen. Jo käynnissä olevat
 OCI-kontit saavat uuden sovelluskoodin seuraavassa deployment-päivityksessä.
+
+### Liveness-endpoint, 2026-11-06
+
+`0.1.0` päivitetty Docker Hubiin (amd64 ja arm64):
+`sha256:2518d09daef9ed1724002c3bc5ca29a40388ec0816e5683b2f4693abc4868b12`.
+`/health` ja `/health/` palauttavat staattisesti HTTP 200 ja `{"healthy":true}`.
+Molempien arkkitehtuurien image-testit läpäisty.
+
+Ensimmäisen liveness-julkaisun paikallinen testi
+read-only-rootilla ja kirjoitettavalla `/tmp`:llä pysähtyi Apachen PID-tiedostoon
+`/run/apache2/httpd.pid` (AH00099/AH00100, exit 1). Pelkkä liveness-endpoint
+ei korjaa tätä käynnistysvirhettä. Ajonaikainen PID-polku on siirrettävä
+kirjoitettavaan `/tmp`:iin ja muut kirjoitukset tarkistettava ennen
+read-only-ympäristön hyväksymistestiä.
+
+### Apachen väliaikainen PID-tiedosto, 2026-11-06
+
+PID-tiedosto on nyt `/tmp/ci-compose-httpd.pid`. Se on vain Apachen sisäistä
+prosessitilaa; labin portit, sovellusasetukset ja jaettu lokipolku eivät muutu.
+Pysyvä levy ei ole PID-tiedostolle tarpeen.
+
+Julkaistu samalla `0.1.0`-tagilla (amd64 ja arm64), rekisteristä varmistettu digest:
+`sha256:8b357deb82963e562bf8c3cf6d2f8f57dbe0f6358648e2076d2d5202cff6b1f8`.
+
+Molempien arkkitehtuurien image-testit läpäistiin tavallisessa labiajossa ja
+read-only-rootilla, jossa vain `/tmp` on kirjoitettava. Testit kattavat
+käynnistyksen, `/ready`- ja `/health`-vastaukset, IP-tunnisteen ja työjonotuksen.
+Normaalissa labiajossa myös jaettu loki ja sen rotaatio tarkistetaan.
+Read-only-ajossa jaettuun lokitiedostoon kirjoittaminen epäonnistuu hallitusti;
+stdout/stderr-lokitus jatkuu. Kohdeympäristön deployment-testi tehdään erikseen.
+
+```sh
+node labs/autoscaling-php/test-image.js mikarinneoracle/ci-compose-autoscaling-php:0.1.0 linux/amd64 --read-only
+node labs/autoscaling-php/test-image.js mikarinneoracle/ci-compose-autoscaling-php:0.1.0 linux/arm64 --read-only
+```
