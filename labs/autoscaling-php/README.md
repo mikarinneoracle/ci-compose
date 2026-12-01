@@ -130,7 +130,7 @@ ei vielä todennettu katkeamaton OCI-päivitys. Katso [rolling update -ohje](../
 
 ## Rolling restart -testi: saman imagen tagin päivitys
 
-1. Aseta minimiksi vähintään `2` ja odota kaikkien backendien terveyttä. Ota päivitetty controller `mikarinneoracle/ci-sidecar-autoscaler:0.1.1` kerran käyttöön masterin **Edit → Save** -polulla. Se sisältää skaalauksen huoltokuittauksen.
+1. Aseta minimiksi vähintään `2` ja odota kaikkien backendien terveyttä. Ota päivitetty controller `mikarinneoracle/ci-sidecar-autoscaler:2.0.2` kerran käyttöön masterin **Edit → Save** -polulla. Se sisältää skaalauksen huoltokuittauksen.
 2. Jos testaat versionvaihtoa, käytä omaa sovellusimagea ja rekisterirepositoriota. Lisää vastaukseen näkyvä versionumero. Deployaa ensin versio A ja julkaise sitten versio B samalla käytössä olevalla tagilla. Kytke automaattinen scale-out OFF ja ota se käyttöön Edit → Save -polulla ennen B:n julkaisemista, jotta uusi replika ei hae versiota etukäteen. Älä muuta image-URL:ää, tagia/digestiä tai ENV-asetuksia tässä testissä: niiden muuttamiseen käytetään Edit → Save -polkua.
 3. Käynnistä kevyt kuorma: `node labs/autoscaling-php/load.js http://LB_ADDRESS/work 1 600`. Yhden jäljelle jäävän instanssin pitää pystyä palvelemaan kuorma.
 4. Valitse masterilta **Restart group**. LB:n huoltomerkintä pyytää controlleria pysäyttämään skaalauksen, ja työ odottaa kuittauksen ennen ensimmäistä drainia. Master ja replikat käsitellään yksi kerrallaan: drain, drain-aika, stop/start, drainin poisto ja backendin terveystarkistus. Controller pysyy tauolla myös oman restarttinsa jälkeen.

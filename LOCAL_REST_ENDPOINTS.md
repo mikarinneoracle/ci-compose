@@ -148,3 +148,66 @@ Operation progress is presented inside Load Balancer Details. A compact phase la
 ### Managed-group Terraform export
 
 `GET /api/oci/container-instances/:masterId/autoscaling/terraform-export?configId=...` is read-only and returns `terraformConfig`, `terraformFileName`, `summary` and `configurationRevision`. It combines the live master application/sidecars with saved LB/scaling settings into an independent-copy Terraform JSON definition. It rejects non-master, busy, legacy or unstable sources. Responses are `no-store` because application environment values are included. Terraform owns the baseline/minimum and LB resources; the controller owns backend registration and extra runtime replicas. See `docs/AUTOSCALING.md` for lifecycle limits.
+
+### OCI API Gateway
+
+Gateway settings are a CI deployment template, like LB settings. Save them as
+`projectResources.apiGateway` through the configuration API, preserving other
+resources. **CI Create** or **Edit → Save** provisions/updates the gateway and
+routes automatically. No separate apply/deploy endpoint exists.
+
+- `GET /api/api-gateway?configId=...`: `deployments` status entries with owner ID,
+  CI/group, status, message, endpoint and error.
+- `GET /api/api-gateway/options?configId=...`: subnets, configured `deploymentPorts`
+  and ACTIVE CI backend examples matching the selected configuration name/groups.
+- `POST /api/api-gateway/preview?configId=...`: `{ "settings": { ... } }`; validate
+  and preview HTTP route JSON without cloud mutations. Current-deployment targets
+  use a private-IP placeholder until the CI is created.
+
+```json
+{
+  "displayName": "Application API",
+  "subnetId": "ocid1.subnet.oc1...",
+  "endpointType": "PUBLIC",
+  "pathPrefix": "/api",
+  "routes": [{
+    "path": "/{path*}",
+    "methods": ["GET", "POST", "OPTIONS"],
+    "backend": {
+      "type": "HTTP_BACKEND",
+      "instanceId": "CURRENT_DEPLOYMENT",
+      "port": 8080,
+      "readTimeoutInSeconds": 30
+    }
+  }]
+}
+```
+
+An existing matching backend may supply `instanceId`, `containerName` and `port`
+as template metadata. Create/Edit rebinds routes to the new deployment. With LB,
+routes must use its backend port and target its stable listener. Otherwise the
+backend URL uses the first VNIC private IP and container port. Wildcard paths
+resolve to OCI context variables. Gateway routes have no gateway authentication.
+
+All relevant CI Create/Edit/Stop/Restart/Delete calls must include selected
+`configId`. Standalone replacements also include `replacesInstanceId`; if the
+create response returns `gatewayOperation`, wait for that operation to complete
+before deleting the original. Managed rolling jobs include Gateway completion.
+The server persists asynchronous operations in `.ci-compose/api-gateways/` and
+uses exact deployment/configuration ownership tags and ETags for cleanup/updates.
+
+Stop retains Gateway/LB resources: Gateway routes return 503 and LB backends are
+drained. Restart restores deployed routes/traffic. Delete removes the owned API
+deployment, Gateway and CI/group resources, including the owned LB; unrelated
+resources are retained. Removing the saved template applies on the next CI Edit
+→ Save. Existing gateway subnet/visibility and API path prefix cannot be changed
+here. There is no arbitrary Gateway adoption/deletion API.
+
+Policies Setup includes `manage api-gateway-family` alongside existing networking
+and Container Instance permissions. The server principal needs the same relevant
+permissions. Allow gateway HTTPS ingress and gateway-to-backend/LB traffic in
+existing network rules. See the [complete skill workflow](skills/ci-compose-rest/references/api-gateway.md).
+
+REST removal requires explicit `projectResources.removeApiGateway: true` and no
+`apiGateway` template, followed by CI Edit → Save. Omission alone preserves the
+deployed gateway. Saving a new Gateway template clears removal intent.

@@ -18,8 +18,8 @@ const canCancel = job => job.version === 2 && job.status === 'failed' && (
 // Payloads can contain application environment variables. They stay in private local files,
 // never in OCI tags, status responses or logs. Checkpoints precede destructive actions.
 class RollingJobs {
-  constructor({ directory = path.join(__dirname, '../../.ci-compose/rolling-updates'), createContext, clock = Date.now, delay = sleep, schedule = setImmediate }) {
-    Object.assign(this, { directory, createContext, clock, delay, schedule });
+  constructor({ directory = path.join(__dirname, '../../.ci-compose/rolling-updates'), createContext, clock = Date.now, delay = sleep, schedule = setImmediate, afterDeployment = async () => {} }) {
+    Object.assign(this, { directory, createContext, clock, delay, schedule, afterDeployment });
     this.jobs = new Map(); this.running = new Set();
     if (fs.existsSync(directory)) for (const filename of fs.readdirSync(directory).filter(name => /^[a-f0-9-]{36}\.json$/.test(name))) {
       const job = JSON.parse(fs.readFileSync(path.join(directory, filename), 'utf8'));
@@ -61,7 +61,7 @@ class RollingJobs {
     const found = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && !finished(job));
     if (found) { const error = new Error('A rolling update owns this group. Open its progress dialog and resume it if needed.'); error.statusCode = 409; error.jobId = found.id; throw error; }
   }
-  start(plan, { configId, requestConfig }) {
+  start(plan, { configId, requestConfig, apiGateway }) {
     this.assertIdle(configId, plan.settings.groupId);
     const { client, ...serializable } = plan;
     const id = randomUUID();
@@ -72,7 +72,7 @@ class RollingJobs {
       region: serializable.settings.region, stateMode: 'runtime', revisionId: id });
     serializable.details.freeformTags[OP_TAG] = serializable.operation.t;
     serializable.details.containers.forEach(container => { container.freeformTags = { ...serializable.details.freeformTags }; });
-    const job = { version: 2, id, configId, requestConfig, plan: serializable, sourceMasterId: plan.master.id,
+    const job = { version: 2, id, configId, requestConfig, apiGateway, plan: serializable, sourceMasterId: plan.master.id,
       deploymentName: plan.master.displayName,
       sourceRevision: plan.settings.revisionId, sourceStateMode: plan.settings.stateMode,
       status: 'running', phase: 'preflight', message: 'Checking group and backend health', createdAt: this.clock(), completed: 0, total: 1, events: [] };
@@ -86,7 +86,7 @@ class RollingJobs {
       details.freeformTags = { ...details.freeformTags, [OP_TAG]: id };
       details.containers.forEach(c => { c.freeformTags = { ...details.freeformTags }; });
     }
-    const job = { version: 2, id, kind, configId: context.configuration.id, requestConfig: context.requestConfig,
+    const job = { version: 2, id, kind, apiGateway: context.configuration.projectResources?.apiGateway || (context.configuration.projectResources?.removeApiGateway === true ? null : undefined), configId: context.configuration.id, requestConfig: context.requestConfig,
       deploymentName: context.master.displayName,
       plan: { settings: context.settings, details }, sourceMasterId: context.master.id,
       targets: summary.children, restartMode: summary.restartMode, balancerId: summary.balancer?.id || null,
@@ -307,6 +307,7 @@ class RollingJobs {
       await adapter.sealRevision(job.balancerId, job.id);
       job.revisionSealed = true; this.persist(job);
     }
+    await this.afterDeployment(job);
     job.status = 'complete'; job.completed = job.total; job.message = 'Rolling update complete. All planned backends are healthy.';
     job.phase = 'complete'; job.current = null;
     // Erase application payloads after success; retain only safe progress metadata.

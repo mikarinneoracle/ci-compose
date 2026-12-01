@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { normalizeSettings: normalizeApiGateway } = require('./api-gateway/model');
 const { normalizeSettings } = require('./autoscaling/model');
 
 const CONFIG_DIRECTORY = path.join(__dirname, '..', '.ci-compose');
@@ -51,7 +52,7 @@ function validatePayload(payload = {}) {
   }
   const autoscaling = normalizeSettings(projectResources.autoscaling, { compartmentId: payload.config?.compartmentId, region: payload.config?.region });
   return { name, config: { ...(payload.config || {}), projectName: name }, projectResources: {
-    ports: projectResources.ports || [], volumes: projectResources.volumes || [], fileStorages: projectResources.fileStorages || [], ...(autoscaling ? { autoscaling } : projectResources.removeAutoscaling === true ? { removeAutoscaling: true } : {})
+    ports: projectResources.ports || [], volumes: projectResources.volumes || [], fileStorages: projectResources.fileStorages || [], ...(projectResources.apiGateway ? { apiGateway: normalizeApiGateway(projectResources.apiGateway) } : projectResources.removeApiGateway === true ? { removeApiGateway: true } : {}), ...(autoscaling ? { autoscaling } : projectResources.removeAutoscaling === true ? { removeAutoscaling: true } : {})
   } };
 }
 

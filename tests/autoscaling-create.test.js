@@ -21,11 +21,10 @@ function server() {
   const context = vm.createContext({
     require(name) {
       if (name === 'express') return express;
-      if (name === 'archiver') return (...args) => {
-        const archive = realRequire(name)(...args), append = archive.append;
-        archive.append = function(content, options) { archiveEntries.push({ content, options }); return append.call(this, content, options); };
-        return archive;
-      };
+      if (name === './server/utils/subnet-cli') return { listSubnets: async () => [{ id: 'subnet', prohibitPublicIpOnVnic: false }] };
+      if (name === 'archiver') return { ZipArchive: class extends realRequire(name).ZipArchive {
+        append(content, options) { archiveEntries.push({ content, options }); return super.append(content, options); }
+      } };
       if (name.startsWith('oci-')) return {};
       if (name === './server/autoscaling/rolling-jobs') return { RollingJobs: class {
         assertIdle() {}
@@ -40,7 +39,7 @@ function server() {
       return realRequire(name);
     },
     __dirname: path.dirname(file), process, console: { error() {} },
-    clients, planned, scope: { compartmentId: 'compartment', configuration: { config: { region: 'us-phoenix-1' }, projectResources: { autoscaling: planned } } }
+    clients, planned, scope: { compartmentId: 'compartment', configuration: { id: 'selected', revision: 1, config: { compartmentId: 'compartment', projectName: 'nginx', region: 'us-phoenix-1' }, projectResources: { autoscaling: planned } } }
   });
   vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   vm.runInContext(`createOCIClients = () => clients;
@@ -237,4 +236,36 @@ test('generic individual Stop and Restart reject managed masters and children be
     assert.equal(code, 409); assert.match(data.error, /Stop group or Restart group/);
   }
   assert.equal(mutations, 0);
+});
+
+function configureGatewayFixture(s) {
+  s.context.scope.configuration.projectResources.apiGateway = { displayName: 'nginx API', subnetId: 'subnet', endpointType: 'PUBLIC', pathPrefix: '/',
+    routes: [{ path: '/{path*}', methods: ['GET'], backend: { type: 'HTTP_BACKEND', instanceId: 'CURRENT_DEPLOYMENT', port: 8080, readTimeoutInSeconds: 30 } }] };
+  s.context.gatewayCalls = [];
+  vm.runInContext("gatewayLifecycle.enqueue = input => { gatewayCalls.push(input); return { id: 'gateway-operation', status: 'running' }; }; gatewayLifecycle.wait = async record => { gatewayCalls.push({ waited: record.id }); };", s.context);
+}
+test('CI Create automatically queues the saved Gateway template using the newly created master and its LB', async () => {
+  const s = server(); configureGatewayFixture(s);
+  const result = await s.call(); assert.equal(result.code, 200, result.data.error);
+  assert.equal(result.data.gatewayOperation.id, 'gateway-operation');
+  const gateway = s.context.gatewayCalls[0]; assert.equal(gateway.instance.id, 'master-id');
+  assert.equal(gateway.settings.routes[0].backend.containerName, 'nginx');
+  assert.equal(gateway.settings.routes[0].backend.instanceId, 'CURRENT_DEPLOYMENT');
+  assert.equal(gateway.groupSettings.groupId, s.requests[0].createContainerInstanceDetails.freeformTags.ciComposeGroup);
+});
+test('Gateway template mismatches fail before any CI creation', async () => {
+  const s = server(); configureGatewayFixture(s); s.context.scope.configuration.projectResources.apiGateway.routes[0].backend.port = 9090;
+  const result = await s.call(); assert.equal(result.data.success, false); assert.match(result.data.error, /configured port/);
+  assert.equal(s.requests.length, 0); assert.equal(s.context.gatewayCalls.length, 0);
+});
+test('standalone Stop and Delete finish Gateway lifecycle changes before mutating the CI', async () => {
+  for (const action of ['stop','delete']) {
+    const s = server(); configureGatewayFixture(s);
+    s.clients.containerInstancesClient.getContainerInstance = async () => ({ containerInstance: { id: 'standalone', displayName: 'nginx 1', compartmentId: 'compartment', freeformTags: {} } });
+    s.clients.containerInstancesClient[action === 'stop' ? 'stopContainerInstance' : 'deleteContainerInstance'] = async () => { assert.equal(s.context.gatewayCalls[1].waited, 'gateway-operation'); };
+    let data;
+    const route = s.routes.get(action === 'stop' ? 'POST /api/oci/container-instances/:instanceId/stop' : 'DELETE /api/oci/container-instances/:instanceId');
+    await route({ query: { configId: 'selected' }, params: { instanceId: 'standalone' } }, { json: value => { data = value; }, status() { return this; } });
+    assert.equal(data.success, true, data.error); assert.equal(s.context.gatewayCalls[0].action, action);
+  }
 });

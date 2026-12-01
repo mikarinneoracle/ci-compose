@@ -1,6 +1,6 @@
 ---
 name: ci-compose-rest
-description: Manage CI Compose deployments through its local REST API, with selected-configuration OCI access for Container Instances, sidecars, logs, and master-controlled LB/NLB autoscaling.
+description: Manage CI Compose deployments through its local REST API, with selected-configuration OCI access for Container Instances, sidecars, logs, API Gateway HTTP routes, and master-controlled LB/NLB autoscaling.
 ---
 
 # CI Compose REST
@@ -18,13 +18,14 @@ The CI Compose REST API is the skill's exclusive OCI access path. Never invoke t
 - Read-only logs in the selected configuration's `logGroupId`.
 - Read-only Autonomous Database, Vault, and Vault Secret names plus OCIDs in that compartment, only to configure the `AdbWallet` and `VaultReader` sidecars.
 - Read-only VCN and subnet discovery through CI Compose REST only.
+- Deployment-owned API Gateway creation, HTTP route updates and cleanup through CI Create/Edit/Stop/Restart/Delete in the selected configuration. Dedicated `/api/api-gateway` routes provide status, options and preview only.
 - Master-based LB/NLB automation and upward autoscaling via the selected configuration and the dedicated routes documented in `docs/AUTOSCALING.md`.
 - Creation of a generated Resource Manager export stack in that selected compartment after explicit confirmation; no Resource Manager jobs, Apply, stack deletion or arbitrary Resource Manager administration.
 - Generated controller IAM preview/setup only through the dedicated master policy routes, with explicit authorization to create that master-specific dynamic group and policy. Arbitrary IAM operations remain outside this skill.
 
 Do not use any OCI CLI command or a CI Compose endpoint for any other OCI service. In particular, do not access or change Compute, IAM beyond the generated master-controller policy setup, Resource Manager beyond the generated export-stack flow below, Functions, Kubernetes, Database resources beyond the allowed name/OCID listing, or Vault and Secret resources beyond the allowed name/OCID listing. Never retrieve Secret contents. Networking may be listed only through the REST endpoints below, and networking resources must never be changed. Do not create, alter, or delete FSS infrastructure; use existing mount targets and exports only.
 
-When a request is outside this boundary, do not call an OCI command or API. Reply: `Blocked: CI Compose skills are restricted to Container Instance deployments, Object Storage, existing FSS, logs, sidecar-only ADB/Vault/Secret name and OCID discovery, and read-only VCN/subnet discovery in the selected configuration scope.`
+When a request is outside this boundary, do not call an OCI command or API. Reply: `Blocked: CI Compose skills are restricted to Container Instance deployments, Object Storage, existing FSS, logs, sidecar-only ADB/Vault/Secret name and OCID discovery, configuration-owned API Gateway HTTP routes, and read-only VCN/subnet discovery in the selected configuration scope.`
 
 ## Establish the selected scope
 
@@ -35,7 +36,7 @@ When a request is outside this boundary, do not call an OCI command or API. Repl
 
 If the user selects a different returned compartment, update the shared configuration with `PUT /api/configs/:configId` and its latest revision before making scoped calls. Use the resulting `configId` for every scoped discovery endpoint and the configuration's compartment for the deployment. Never infer a compartment or log group from a similar name. Do not reveal OCI private keys, config contents, or other secrets.
 
-Dedicated group endpoints resolve credentials and region from `configId`. Generic OCI endpoints may require the selected configuration's `region`, `profile` and `configPath` as documented in `LOCAL_REST_ENDPOINTS.md`; do not assume `configId` alone selects those values. Do not fall back silently to another profile, region or compartment.
+Dedicated group and API Gateway endpoints resolve credentials and region from `configId`. Generic OCI endpoints may require the selected configuration's `region`, `profile` and `configPath` as documented in `LOCAL_REST_ENDPOINTS.md`; do not assume `configId` alone selects those values. Do not fall back silently to another profile, region or compartment.
 
 When preparing configuration settings, read `/api/oci/config/region` with the selected CLI file/profile and use that explicit region. The UI Region dropdown is populated from this entry and cannot be edited manually. If missing, ask the user to add `region=<region-id>` to that existing CLI profile and Refresh; do not invent a default region. Refresh region before regional subnet/log discovery.
 
@@ -48,13 +49,13 @@ Use CI Compose REST, never OCI CLI, to choose or verify deployment networking in
 - `GET /api/oci/networking/subnets?compartmentId=<compartmentId>&vcnId=<vcnId>` lists a VCN's subnets.
 - `GET /api/oci/networking/subnets?compartmentId=<compartmentId>&subnetId=<subnetId>` retrieves one subnet.
 
-Use the selected or configured subnet in the deployment payload. These calls are discovery-only: do not create, modify, or delete VCNs, subnets, route tables, gateways, security lists, or NSGs.
+Use the selected or configured subnet in the deployment payload. These calls are discovery-only: do not create, modify, or delete VCNs, subnets, route tables, network gateways, security lists, or NSGs. The separate API Gateway service is allowed only through its dedicated configuration-scoped workflow below.
 
 ## Shared configurations
 
 Use `GET /api/configs` to list shared UI/API configurations, then `GET /api/configs/:configId` to retrieve one. Create a configuration with `POST /api/configs`; update it with `PUT /api/configs/:configId` and the `revision` returned by GET. The shared configuration contains no OCI secrets.
 
-Treat `projectResources` in the selected configuration as the UI's shared deployment definition. When Codex creates or changes a deployment, update `projectName` and the matching `projectResources.ports`, `projectResources.volumes`, and `projectResources.fileStorages` in the same configuration. This is mandatory, not a best-effort UI enhancement. For an FSS definition, include at least `name`, `mountPath`, `mountTargetId`, `exportId`, `subnetId`, and `isEncryptedInTransit`. This keeps the UI cards consistent with REST-created resources.
+Treat `projectResources` in the selected configuration as the UI's shared deployment definition. When Codex creates or changes a deployment, update `projectName` and the matching `projectResources.ports`, `projectResources.volumes`, and `projectResources.fileStorages` in the same configuration. This is mandatory, not a best-effort UI enhancement. For an FSS definition, include at least `name`, `mountPath`, `mountTargetId`, `exportId`, `subnetId`, and `isEncryptedInTransit`. Preserve every other project resource, including `autoscaling`, `removeAutoscaling`, `apiGateway` and `removeApiGateway`, when updating a configuration. This keeps the UI cards consistent with REST-created resources.
 
 For create and update, use this shape:
 
@@ -123,7 +124,7 @@ First identify whether the target is standalone, a managed master, or a replica 
 There is no in-place deployment update. Match CI Compose UI behavior:
 
 - **Create:** complete the input preflight below, validate the complete payload, show the target compartment, Container Instance name, resources, FSS mounts, and tags, then obtain explicit confirmation before `POST /api/oci/container-instances`.
-- **Update:** first retrieve the existing Container Instance. Build, validate, and show the complete replacement payload and its tags. Explain that the replacement is created first with the same display name while the original remains running. Obtain explicit confirmation before making changes. Then fetch the selected configuration's latest revision and persist the exact replacement `projectResources` with `PUT /api/configs/:configId` **before** `POST /api/oci/container-instances`, so the UI reflects the planned replacement before the OCI deployment changes. If this configuration save conflicts or otherwise fails, stop and leave the original untouched. If the create request fails after the configuration save, leave the original untouched and report that the UI reflects the intended replacement while the current deployment remains in place. After a successful create response, delete the original immediately with `DELETE /api/oci/container-instances/:instanceId`; do not ask for or wait for a visibility confirmation, and do not poll, wait for readiness, or test the new instance.
+- **Update:** first retrieve the existing Container Instance. Build, validate, and show the complete replacement payload and its tags. For standalone replacements include `replacesInstanceId` identifying the original, so the server preserves and rebinds its Gateway. Include selected `configId` on Create/Edit and lifecycle calls. Explain that the replacement is created first with the same display name while the original remains running. Obtain explicit confirmation before making changes. Then fetch the selected configuration's latest revision and persist the exact replacement `projectResources` with `PUT /api/configs/:configId` **before** `POST /api/oci/container-instances`, so the UI reflects the planned replacement before the OCI deployment changes. If this configuration save conflicts or otherwise fails, stop and leave the original untouched. If the create request fails after the configuration save, leave the original untouched and report that the UI reflects the intended replacement while the current deployment remains in place. When `gatewayOperation` is returned, first follow `/api/api-gateway?configId=...` until that operation is complete; retain the original on failure or timeout. Once the gateway cutover is complete (or none was required), delete the original immediately with `DELETE /api/oci/container-instances/:instanceId`; do not ask for or wait for a visibility confirmation, and do not add other readiness/traffic checks unless requested.
 
 For a standalone delete request, always ask an explicit `Are you sure you want to delete <instance name>?` confirmation before calling `DELETE /api/oci/container-instances/:instanceId`.
 
@@ -158,6 +159,25 @@ For Object Storage, operate only on buckets and objects in the selected compartm
 
 Use `scripts/invoke-ci-compose-api.ps1` on Windows or `scripts/invoke-ci-compose-api.sh` on macOS/Linux for local REST calls. Report OCI status codes and errors concisely.
 
+## API Gateway HTTP backends
+
+Read [the API Gateway workflow](references/api-gateway.md) when configuring HTTP
+routes or operating a CI with a gateway. `projectResources.apiGateway` is a saved
+template, like LB settings. There is no separate deploy/apply endpoint or button.
+Use dedicated `/api/api-gateway`, `/options` and `/preview` reads/preview with
+`configId`; actual resource changes happen through CI Create or Edit → Save and
+the existing confirmed lifecycle operations. Preserve other project resources.
+Backend templates must match the selected configuration name/groups, or select
+`CURRENT_DEPLOYMENT` with a configured port. The server binds routes to the new
+CI (or the stable owned LB when load balancing is enabled).
+
+Stop retains front doors, drains LB backends and makes Gateway routes return 503.
+Restart restores routes/traffic. Delete removes the deployment's owned Gateway
+and API deployment as well as the CI/group and LB. Never delete/adopt arbitrary
+API Gateway resources or call generic gateway/IAM/network administration APIs.
+A configuration save or CI create response is not proof of ACTIVE gateway routes;
+report the selected-scope operation status and errors.
+
 ## Master controller and load balancing
 
 The current UI uses the shared dynamic group policies in **Policies Setup**, including LB/NLB rights without master-specific WHERE conditions. Deployment does not create per-master IAM resources; the retired `automatePolicies` flag is ignored. Dedicated controller-IAM REST endpoints below are legacy administration paths only, not the normal deployment workflow.
@@ -191,8 +211,8 @@ Runtime groups use immutable master tags and controller memory. UI snapshots and
 
 Preview `/api/oci/container-instances/:masterId/autoscaling/operation-plan?configId=...&kind=stop|restart`. Show the returned targets and restart mode, obtain confirmation for that plan, then POST `/autoscaling/operations?configId=...` with `{kind,confirm:true,planToken}`. A changed plan requires a fresh review; do not blindly resubmit a 409. Generic individual Stop/Restart/Delete are prohibited for all managed members.
 
-- **Stop:** controller first, then all replicas. LB/NLB and backend configuration remain allocated and unchanged; service is stopped.
-- **Restart, `restartMode: rolling`:** all members and the owned LB are ACTIVE. Updated controller `0.1.1` maintenance support must already be deployed. The controller acknowledges an operation marker on the LB; scaling pauses, members drain/restart/pass health checks one at a time, then scaling resumes. IDs/configuration are retained; temporary LB maintenance/drain changes are expected. Image references stay the same but mutable-tag contents may refresh. Ephemeral data is lost. Do not use this to apply edited environment/configuration values.
+- **Stop:** controller first, then all replicas. LB/NLB and Gateway remain allocated; LB backends are drained and Gateway routes return 503. Service is stopped.
+- **Restart, `restartMode: rolling`:** all members and the owned LB are ACTIVE. The `2.0.2` controller includes the required maintenance support and must be applied through Edit → Save before this restart workflow. The controller acknowledges an operation marker on the LB; scaling pauses, members drain/restart/pass health checks one at a time, then scaling resumes. IDs/configuration are retained; temporary LB maintenance/drain changes are expected. Image references stay the same but mutable-tag contents may refresh. Ephemeral data is lost. Do not use this to apply edited environment/configuration values.
 - **Restart, `restartMode: power`:** stopped/mixed-state groups or no ACTIVE LB. Controller-first stop, replicas-first/master-last start. Explain service interruption; this is not a rolling image-refresh guarantee.
 
 ### Progress and recovery

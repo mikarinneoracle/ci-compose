@@ -1,0 +1,5 @@
+**
+!Dockerfile.oci_cli
+!.oci/
+!.oci/config
+!.oci/oci_api_key.pem

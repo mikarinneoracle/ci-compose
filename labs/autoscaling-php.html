@@ -16,7 +16,7 @@
         <li>Prepare one existing public LB/NLB subnet and a private Container Instance subnet in the same VCN and compartment.</li>
         <li>Allow client traffic to listener port 80, and LB/NLB plus controller traffic to backend port 8080. Allow image pulls and OCI API access from the instance subnet. Network rules are configured separately.</li>
         <li>The selected OCI profile must be able to create Container Instances. Configure the existing shared dynamic group policies, including LB/NLB rights, through Policies Setup before deployment.</li>
-        <li>Controller image: <code>mikarinneoracle/ci-sidecar-autoscaler:0.1.1</code>, with amd64 and arm64 variants under one tag.</li>
+        <li>Controller image: <code>mikarinneoracle/ci-sidecar-autoscaler:2.0.2</code>, with amd64 and arm64 variants under one tag.</li>
     </ul>
         <p class="small text-muted"><strong>Architecture:</strong> Both the PHP application image and the controller image contain <code>linux/amd64</code> (x86) and <code>linux/arm64</code> (ARM) variants under the same version tag. Use the same YAML for either architecture and select x86 or ARM in CI Compose.</p>
 <p>LB/NLB, replicas and network traffic can incur charges. Set a small replica maximum; this lab does not promise free-tier eligibility.</p></div></section>
@@ -40,7 +40,7 @@
             <tr><th>Shared volume</th><td><code>logs</code> mounted at <code>/var/log</code> (already defined in the YAML)</td></tr>
             <tr><th>LogWriter limits</th><td>0.5 GB RAM and 0.25 vCPU; allow 1 GB and 0.5 vCPU for PHP, plus 0.5 GB and 0.25 vCPU for the controller</td></tr>
         </tbody></table>
-        <p>Use controller image <code>mikarinneoracle/ci-sidecar-autoscaler:0.1.1</code>. When this LogWriter is present, CI Compose automatically mounts its shared log volume into the controller and enables JSON event logging to the file, while retaining stdout. Only the controller remains master-only. Every application container and sidecar, including this LogWriter, is copied into replicas with its original environment and mounts.</p>
+        <p>Use controller image <code>mikarinneoracle/ci-sidecar-autoscaler:2.0.2</code>. When this LogWriter is present, CI Compose automatically mounts its shared log volume into the controller and enables JSON event logging to the file, while retaining stdout. Only the controller remains master-only. Every application container and sidecar, including this LogWriter, is copied into replicas with its original environment and mounts.</p>
         <p>The PHP application writes request and Apache/PHP error events to the same file and keeps stdout/stderr logging. Application entries have <code>source: php-app</code>, the serving instance name, and <code>APP_HTTP_REQUEST</code> or <code>APP_ERROR</code>. Request entries include method, path, status and duration; query strings, headers and bodies are omitted. Routine <code>/ready</code> requests stay in stdout only. The master’s LogWriter sends both application and controller entries to the selected OCI log; each replica’s LogWriter sends its application log entries from the same path to the same selected OCI log.</p>
         <p>Use <strong>Policies Setup</strong> to include LB/NLB permissions in the existing shared dynamic group policies. The common list also includes <code>use log-content</code> for the selected compartment. Policies apply to all matching group members; no master-specific dynamic group or policy is created during deployment.</p>
         <p>During the load test, open the selected log in OCI Logging or the LogWriter’s <strong>Logs</strong> view. Look for <code>SCALE_REQUESTED</code>, <code>CHILD_CREATED</code>, <code>SCALE_COMPLETE</code> and <code>RECONCILE_ERROR</code>. Entries include the group ID and timestamps. Local logs rotate at 5 MB with one backup. LogWriter tails new lines; early startup messages can precede its attachment. OCI ingestion is asynchronous and must be verified in your cloud test.</p>
@@ -48,7 +48,7 @@
     <section class="card"><div class="card-body"><h2>3. Try load balancing without scaling</h2>
         <p>Open the main page's <strong>LB and Auto Scaling → + Add</strong> box and select <strong>Enable Load Balancing</strong>. Leave <strong>Enable automatic scale-out</strong> unchecked.</p>
         <table class="table table-sm"><tbody>
-            <tr><th>Controller image (added automatically to deployment)</th><td><code>mikarinneoracle/ci-sidecar-autoscaler:0.1.1</code></td></tr>
+            <tr><th>Controller image (added automatically to deployment)</th><td><code>mikarinneoracle/ci-sidecar-autoscaler:2.0.2</code></td></tr>
             <tr><th>Backend port</th><td><code>8080</code></td></tr>
             <tr><th>LB type</th><td>OCI Load Balancer (created automatically)</td></tr>
             <tr><th>Visibility / protocol / listener</th><td>Public / HTTP / 80</td></tr>
@@ -70,7 +70,7 @@
         <p>Alternatively, HTTP LB can use its native response-time metrics with a minimum request rate. NLB uses the custom HTTP probe. Missing metrics, failed probes and unhealthy members do not count as sustained load.</p>
     </div></section>
     <section class="card"><div class="card-body"><h2>5. Rolling restart: refresh images under light traffic</h2>
-        <p>Use minimum 2 instances and wait for every backend to be healthy. Upgrade the master once with <strong>Edit → Save</strong> using the latest <code>mikarinneoracle/ci-sidecar-autoscaler:0.1.1</code> containing maintenance acknowledgement. An old controller will not acknowledge the pause; no member is restarted. Cancel that preflight, upgrade and retry.</p>
+        <p>Use minimum 2 instances and wait for every backend to be healthy. Upgrade the master once with <strong>Edit → Save</strong> using the latest <code>mikarinneoracle/ci-sidecar-autoscaler:2.0.2</code> containing maintenance acknowledgement. An old controller will not acknowledge the pause; no member is restarted. Cancel that preflight, upgrade and retry.</p>
         <p>For an image-version test, use an application image/repository you own. Include a visible version field in its HTTP response. Deploy version A, then publish version B under the <em>same configured tag</em>. Keep automatic scale-out OFF (apply through Edit → Save before publishing B) to avoid replicas fetching the changed tag before this controlled test. Different image URLs/digests or environment changes require Edit → Save instead.</p>
         <p>Keep the traffic light so one remaining instance can serve it:</p>
         <pre>node labs/autoscaling-php/load.js http://LB_ADDRESS/work 1 600</pre>

@@ -49,7 +49,7 @@ test('a later selection or configuration change prevents a stale preload from op
 test('refresh awaits asynchronous rendering, including the autoscaling status request', async () => {
   let finish; let completed = false;
   const context = vm.createContext({
-    currentModalInstanceId: 'master', isInEditMode: false,
+    currentModalInstanceId: 'master', isInEditMode: false, configurationState: { id: 'selected' },
     document: { getElementById: () => ({}) }, buildOCIUrl: path => path,
     fetch: async () => ({ json: async () => ({ success: true, data: { id: 'master', containers: [] } }) }),
     displayContainerInstanceDetails: () => new Promise(resolve => { finish = resolve; })

@@ -1,6 +1,6 @@
 {
   "name": "ci-compose",
-  "version": "2.0.0-beta.1",
+  "version": "2.0.2",
   "description": "CI Compose - A comprehensive management tool for Oracle Cloud Infrastructure (OCI) Container Instances",
   "main": "server.js",
   "scripts": {
@@ -25,17 +25,28 @@
     "url": "https://github.com/mikarinneoracle/ci-compose.git"
   },
   "dependencies": {
-    "archiver": "^7.0.1",
+    "archiver": "^8.0.0",
     "cors": "^2.8.5",
-    "express": "^4.18.2",
-    "js-yaml": "^4.1.1",
-    "oci-loggingsearch": "^2.122.1",
-    "oci-sdk": "^2.122.1"
+    "express": "^4.22.3",
+    "js-yaml": "^4.3.2",
+    "oci-loggingsearch": "^2.148.0",
+    "oci-sdk": "^2.148.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
   },
   "allowScripts": {
     "fsevents@2.3.3": true
+  },
+  "engines": {
+    "node": "^22.23.5 || ^24.22.3 || ^26.13.1"
+  },
+  "overrides": {
+    "nodemon": {
+      "minimatch": "^11.0.10"
+    },
+    "readdir-glob": {
+      "minimatch": "^11.0.10"
+    }
   }
 }

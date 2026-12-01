@@ -11,7 +11,7 @@ const { Controller } = require('./controller');
 const { operationPlan } = require('./group-operations');
 const { buildGroupTerraform } = require('./terraform-export');
 
-function registerRoutes(app, { getScope, getRequestConfig, createProvider, createClients, rollingJobs, runtimeCache, listConfiguredSubnets = listSubnets, saveDisabledConfiguration = async () => { throw new Error('Configuration persistence is unavailable'); }, createAdapter = (provider, settings) => new OciAdapter(provider, settings) }) {
+function registerRoutes(app, { getScope, getRequestConfig, createProvider, createClients, rollingJobs, runtimeCache, gatewayLifecycle, listConfiguredSubnets = listSubnets, saveDisabledConfiguration = async () => { throw new Error('Configuration persistence is unavailable'); }, createAdapter = (provider, settings) => new OciAdapter(provider, settings) }) {
   if (rollingJobs) {
     app.get('/api/autoscaling/rolling-updates', (req, res) => {
       try { const { configuration } = getScope(req); res.json({ success: true, jobs: rollingJobs.list(configuration.id) }); }
@@ -76,7 +76,7 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
     if (input.rolloutBarrier) settings.rolloutBarrier = input.rolloutBarrier;
     const adapter = createAdapter(createProvider(requestConfig), settings);
     const store = input.stateMode === 'runtime' ? new LocalRuntimeState(adapter, settings, runtimeCache, configuration.id) : new TagState(adapter, settings);
-    return { settings, adapter, store, master, clients, requestConfig, configuration };
+    return { settings, adapter, store, master, clients, requestConfig, configuration, apiGateway: gatewayLifecycle?.find(configuration.id, master.id, settings.groupId) };
   }
   app.get('/api/oci/container-instances/:instanceId/autoscaling/configuration', async (req, res) => {
     try { const { settings } = await groupContext(req); res.json({ success: true, settings }); }

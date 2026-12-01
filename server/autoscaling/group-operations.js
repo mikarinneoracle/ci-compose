@@ -6,7 +6,7 @@ function conflict(message) { const error = new Error(message); error.statusCode 
 const remaining = i => i.lifecycleState !== 'DELETED';
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 
-async function operationPlan({ settings, adapter, master, configuration }, kind) {
+async function operationPlan({ settings, adapter, master, configuration, apiGateway }, kind) {
   if (!['delete', 'scaleDown', 'stop', 'restart'].includes(kind)) conflict('Unknown group operation');
   const power = ['stop', 'restart'].includes(kind);
   if (power && settings.stateMode !== 'runtime') conflict('Use master Edit → Save to upgrade this legacy group before group Stop or Restart');
@@ -23,7 +23,7 @@ async function operationPlan({ settings, adapter, master, configuration }, kind)
   if (kind === 'scaleDown' && (members.some(i => i.lifecycleState !== 'ACTIVE') || members.length <= settings.minReplicas)) conflict('Wait for active members above the deployed minimum before scaling down');
   if (power && members.some(i => !['ACTIVE', 'INACTIVE'].includes(i.lifecycleState))) conflict('Wait for stable ACTIVE or INACTIVE members before group Stop or Restart');
   const targets = kind === 'delete' || power ? children : children.slice(0, members.length - settings.minReplicas);
-  const summary = { kind, groupId: settings.groupId, master: { id: master.id, name: master.displayName }, minimum: settings.minReplicas,
+  const summary = { ...(apiGateway ? { apiGateway: { id: apiGateway.id, name: apiGateway.name, endpoint: apiGateway.endpoint } } : {}), kind, groupId: settings.groupId, master: { id: master.id, name: master.displayName }, minimum: settings.minReplicas,
     balancer: balancer ? { id: balancer.id, type: settings.loadBalancer.type } : null,
     ...(kind === 'restart' ? { restartMode: members.every(i => i.lifecycleState === 'ACTIVE') && balancer?.lifecycleState === 'ACTIVE' ? 'rolling' : 'power' } : {}),
     children: targets.map(i => ({ id: i.id, name: i.displayName })) };
@@ -156,6 +156,7 @@ async function executeOperation(engine, job, { adapter }) {
       await engine.wait(job, 'Load balancer deletion', async () => { const b = await getBalancer(); return !b || b.lifecycleState === 'DELETED'; });
     }
   }
+  await engine.afterDeployment?.(job);
   job.status = 'complete'; job.phase = 'complete'; job.completed = job.total; job.current = null;
   job.message = job.kind === 'delete' ? 'Group deleted: master, replicas and LB/NLB.' : job.kind === 'detach' ? 'Group removed. The standalone application remains running.' : 'Scale down complete. The group is at its deployed minimum.';
   job.plan.details = null; engine.persist(job);

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../public/js/main'), 'utf8');
-const context = vm.createContext({});
+const context = vm.createContext({ ProjectInstances: require('../public/js/project-instances') });
 vm.runInContext(source.slice(source.indexOf('function escapeRegExp('), source.indexOf('function isDeletedContainerInstance(')), context);
 function filter(instances, projectName) {
   context.instances = instances; context.projectName = projectName;

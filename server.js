@@ -31,6 +31,7 @@ const { OciAdapter } = require('./server/autoscaling/oci');
 const { RuntimeCache } = require('./server/autoscaling/runtime-cache');
 const { registerRoutes: registerAutoscalingRoutes } = require('./server/autoscaling/routes');
 
+const { registerRoutes: registerApiGatewayRoutes } = require('./server/api-gateway/routes');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -1324,7 +1325,52 @@ app.post('/api/oci/container-instances/validate', async (req, res) => {
   }
 });
 
-const rollingJobs = new RollingJobs({ createContext: async job => {
+function createGatewayClient(config) {
+  const sdk = require('oci-apigateway');
+  const auth = { authenticationDetailsProvider: createOCIProviderWithRegion(config) };
+  const gateway = new sdk.GatewayClient(auth), deployment = new sdk.DeploymentClient(auth);
+  return Object.fromEntries([...['listGateways','createGateway','getGateway','updateGateway','deleteGateway'].map(name => [name, gateway[name].bind(gateway)]),
+    ...['listDeployments','createDeployment','getDeployment','updateDeployment','deleteDeployment'].map(name => [name, deployment[name].bind(deployment)])]);
+}
+const { DeploymentGateways, validateTemplate: validateGatewayTemplate } = require('./server/api-gateway/lifecycle');
+const gatewayLifecycle = new DeploymentGateways({ getConfiguration: id => configStore.get(id), createContext: configuration => {
+  const config = configuration.config;
+  const auth = { configPath: config.ociConfigFile, profile: config.ociConfigProfile, region: config.region };
+  const clients = createOCIClients(auth);
+  return { gateway: createGatewayClient(auth), ci: clients.containerInstancesClient, network: clients.virtualNetworkClient,
+    loadBalancerUrl: async settings => {
+      const adapter = new OciAdapter(createOCIProviderWithRegion(auth), settings);
+      const balancer = settings.loadBalancer.id ? await adapter.getBalancer(settings.loadBalancer.id) : await adapter.findBalancer();
+      if (!balancer || balancer.lifecycleState !== 'ACTIVE') return false;
+      if (balancer.compartmentId !== configuration.config.compartmentId || balancer.freeformTags?.ciComposeGroup !== settings.groupId) throw new Error('API Gateway load balancer ownership changed');
+      const listener = Object.values(balancer.listeners || {}).find(l => l.defaultBackendSetName === settings.loadBalancer.backendSetName);
+      const ip = balancer.ipAddresses?.find(a => a.ipAddress)?.ipAddress;
+      if (!listener || !ip) return false;
+      if (listener.protocol === 'UDP') throw new Error('API Gateway requires an HTTP-compatible load balancer listener');
+      return `${listener.protocol === 'HTTPS' ? 'https' : 'http'}://${ip.includes(':') ? `[${ip}]` : ip}:${listener.port}`;
+    } };
+} });
+async function finishGatewayResources(job) {
+  if (job.kind === 'scaleDown') return;
+  const configuration = configStore.get(job.configId);
+  if (!configuration) throw new Error('Gateway configuration was removed during the operation');
+  const existing = gatewayLifecycle.find(job.configId, job.sourceMasterId, job.plan.settings.groupId);
+  if (!existing && (!job.apiGateway || ['delete','stop','restart','scaleDown'].includes(job.kind))) return;
+  const instance = { id: job.replacementId || job.sourceMasterId, displayName: job.deploymentName,
+    freeformTags: job.kind === 'detach' ? {} : { ciComposeGroup: job.plan.settings.groupId } };
+  const action = job.kind === 'delete' ? 'delete' : job.kind === 'stop' ? 'stop' : job.kind === 'restart' ? 'restart' : 'apply';
+  const record = gatewayLifecycle.enqueue({ configuration, instance, replacesInstanceId: job.sourceMasterId,
+    settings: job.apiGateway, groupSettings: job.kind === 'detach' ? null : job.plan.settings, action });
+  await gatewayLifecycle.wait(record);
+}
+function gatewayInstanceConfiguration(req, instance) {
+  const linked = [...gatewayLifecycle.records.values()].find(r => r.instanceId === instance.id && r.action !== 'deleted');
+  if (!linked && !req.query.configId) return null;
+  const { configuration, compartmentId } = getConfigurationScope(req);
+  if (instance.compartmentId !== compartmentId || linked && linked.configId !== configuration.id) throw new Error('Gateway deployment is outside the selected configuration');
+  return configuration;
+}
+const rollingJobs = new RollingJobs({ afterDeployment: finishGatewayResources, createContext: async job => {
   const configuration = configStore.get(job.configId);
   if (!configuration || configuration.config.compartmentId !== job.plan.settings.compartmentId || configuration.config.region !== job.plan.settings.region) {
     throw new Error('The rolling update configuration was removed or its scope changed. Restore it before resuming.');
@@ -1333,7 +1379,10 @@ const rollingJobs = new RollingJobs({ createContext: async job => {
   const adapter = new OciAdapter(provider, job.plan.settings);
   return { adapter, client: adapter.ci };
 } });
-registerAutoscalingRoutes(app, { getScope: getConfigurationScope, getRequestConfig: getOCIRequestConfig, rollingJobs, runtimeCache: new RuntimeCache(),
+registerApiGatewayRoutes(app, { getScope: getConfigurationScope, createClients: createOCIClients,
+  lifecycle: gatewayLifecycle,
+  listSubnets: require('./server/utils/subnet-cli').listSubnets });
+registerAutoscalingRoutes(app, { getScope: getConfigurationScope, getRequestConfig: getOCIRequestConfig, rollingJobs, gatewayLifecycle, runtimeCache: new RuntimeCache(),
   createProvider: createOCIProviderWithRegion, createClients: createOCIClients,
   saveDisabledConfiguration: async ({ configuration }) => {
     const projectResources = { ...configuration.projectResources };
@@ -1347,9 +1396,27 @@ registerAutoscalingRoutes(app, { getScope: getConfigurationScope, getRequestConf
 app.post('/api/oci/container-instances', async (req, res) => {
   let createSummary;
   let redeployContext;
+  let gatewayConfiguration, gatewaySettings;
 
   try {
     const requestConfig = getOCIRequestConfig(req);
+    if (req.query.configId) {
+      gatewayConfiguration = getConfigurationScope(req).configuration;
+      if (gatewayConfiguration.projectResources?.removeApiGateway === true) gatewaySettings = null;
+      if (gatewayConfiguration.config.compartmentId !== req.body.compartmentId) throw new Error('Deployment must match the selected configuration compartment');
+      if (gatewayConfiguration.projectResources?.apiGateway || req.body.replacesInstanceId) {
+        Object.assign(requestConfig, { region: gatewayConfiguration.config.region,
+          configPath: gatewayConfiguration.config.ociConfigFile || requestConfig.configPath,
+          profile: gatewayConfiguration.config.ociConfigProfile || requestConfig.profile });
+      }
+      if (req.body.replacesInstanceId) {
+        const { containerInstance: old } = await createOCIClients(requestConfig).containerInstancesClient.getContainerInstance({ containerInstanceId: req.body.replacesInstanceId });
+        if (old.compartmentId !== req.body.compartmentId || old.displayName !== req.body.displayName || old.freeformTags?.ciComposeGroup) throw new Error('Invalid standalone replacement target');
+        if (!require('./public/js/project-instances').matchesName(old, gatewayConfiguration.config.projectName)) throw new Error('Replacement is outside the selected configuration name');
+        const pending = gatewayLifecycle.find(gatewayConfiguration.id, old.id);
+        if (pending?.status === 'running') throw new Error('Wait for the existing API Gateway operation before replacing this deployment');
+      }
+    }
     if ((req.body.containers || []).some(autoscaling.isController) || req.body.freeformTags?.[autoscaling.GROUP_TAG]) {
       return res.status(400).json({ success: false, error: 'Autoscaling group metadata and controller containers are managed automatically; do not restore or clone them manually' });
     }
@@ -1716,6 +1783,14 @@ app.post('/api/oci/container-instances', async (req, res) => {
     // Ports should be specified in the container configuration if needed
     // We skip ingressIps in the creation request
 
+    if (gatewayConfiguration?.projectResources?.apiGateway) {
+      if (!require('./public/js/project-instances').matchesName(containerInstanceDetails, gatewayConfiguration.config.projectName)) throw new Error('API Gateway deployment must match the selected configuration name');
+      gatewaySettings = validateGatewayTemplate(gatewayConfiguration.projectResources.apiGateway, containerInstanceDetails);
+      const available = await require('./server/utils/subnet-cli').listSubnets({ ...gatewayConfiguration.config, compartmentId });
+      const subnet = available.find(s => s.id === gatewaySettings.subnetId);
+      if (!subnet || gatewaySettings.endpointType === 'PUBLIC' && subnet.prohibitPublicIpOnVnic !== false) throw new Error('Select an available API Gateway subnet; public gateways require a public subnet');
+      if (req.body.autoscaling?.enabled && gatewaySettings.routes.some(r => r.backend.port !== req.body.autoscaling.loadBalancer.backendPort)) throw new Error('API Gateway routes must use the LB backend port when load balancing is enabled');
+    }
     let redeployPlan;
     if (redeployContext && req.body.removeAutoscaling === true) {
       const { operationPlan } = require('./server/autoscaling/group-operations');
@@ -1741,10 +1816,12 @@ app.post('/api/oci/container-instances', async (req, res) => {
       createContainerInstanceDetails: containerInstanceDetails
     };
 
+    const gatewayBusy = gatewayConfiguration && gatewayLifecycle.find(gatewayConfiguration.id, req.body.replacesInstanceId || '', containerInstanceDetails.freeformTags?.ciComposeGroup);
+    if (gatewayBusy?.status === 'running') throw new Error('Wait for the pending API Gateway deployment before editing this CI');
     createSummary = summarizeCreateContainerInstanceDetails(containerInstanceDetails);
 
     if (redeployPlan && req.body.rollingUpdate === true) {
-      const job = rollingJobs.start(redeployPlan, { configId: String(req.query.configId), requestConfig });
+      const job = rollingJobs.start(redeployPlan, { configId: String(req.query.configId), requestConfig, apiGateway: gatewaySettings });
       return res.status(202).json({ success: true, job });
     }
 
@@ -1752,7 +1829,14 @@ app.post('/api/oci/container-instances', async (req, res) => {
         ? await createContainerInstanceRaw(requestConfig, containerInstancesClient, containerInstanceDetails)
         : await containerInstancesClient.createContainerInstance(createContainerInstanceRequest);
 
-    res.json({ success: true, data: response.containerInstance });
+    let gatewayOperation;
+    if (gatewayConfiguration) {
+      const record = gatewayLifecycle.enqueue({ configuration: gatewayConfiguration, instance: response.containerInstance,
+        settings: gatewaySettings, replacesInstanceId: req.body.replacesInstanceId,
+        groupSettings: response.containerInstance.freeformTags?.ciComposeGroup ? { ...req.body.autoscaling, groupId: response.containerInstance.freeformTags.ciComposeGroup } : null });
+      if (record) gatewayOperation = { id: record.id, status: record.status };
+    }
+    res.json({ success: true, data: response.containerInstance, ...(gatewayOperation ? { gatewayOperation } : {}) });
   } catch (error) {
     console.error('Error creating container instance:', error);
     if (createSummary) {
@@ -1812,6 +1896,8 @@ app.delete('/api/oci/container-instances/:instanceId', async (req, res) => {
       return res.status(409).json({ success: false, error: 'Managed group members cannot be deleted individually. Use Delete on the master to confirm deletion of the whole group.' });
     }
 
+    const gatewayConfiguration = gatewayInstanceConfiguration(req, existing.containerInstance);
+    if (gatewayConfiguration) await gatewayLifecycle.wait(gatewayLifecycle.enqueue({ configuration: gatewayConfiguration, instance: existing.containerInstance, action: 'delete' }));
     const deleteContainerInstanceRequest = {
       containerInstanceId: instanceId
     };
@@ -1841,11 +1927,15 @@ app.post('/api/oci/container-instances/:instanceId/restart', async (req, res) =>
 
     if (existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]) return res.status(409).json({ success: false, error: 'Managed group members cannot be stopped or restarted individually. Use Stop group or Restart group on the master.' });
 
+    const gatewayConfiguration = gatewayInstanceConfiguration(req, existing.containerInstance);
+    const pendingGateway = gatewayConfiguration && gatewayLifecycle.find(gatewayConfiguration.id, instanceId);
+    if (pendingGateway?.status === 'running') await gatewayLifecycle.wait(pendingGateway);
     const restartContainerInstanceRequest = {
       containerInstanceId: instanceId
     };
 
     const response = await containerInstancesClient.restartContainerInstance(restartContainerInstanceRequest);
+    if (gatewayConfiguration) gatewayLifecycle.enqueue({ configuration: gatewayConfiguration, instance: existing.containerInstance, action: 'restart' });
     
     res.json({
       success: true,
@@ -1869,6 +1959,8 @@ app.post('/api/oci/container-instances/:instanceId/stop', async (req, res) => {
 
     if (existing.containerInstance.freeformTags?.[autoscaling.GROUP_TAG]) return res.status(409).json({ success: false, error: 'Managed group members cannot be stopped or restarted individually. Use Stop group or Restart group on the master.' });
 
+    const gatewayConfiguration = gatewayInstanceConfiguration(req, existing.containerInstance);
+    if (gatewayConfiguration) await gatewayLifecycle.wait(gatewayLifecycle.enqueue({ configuration: gatewayConfiguration, instance: existing.containerInstance, action: 'stop' }));
     const stopContainerInstanceRequest = {
       containerInstanceId: instanceId
     };
@@ -2513,12 +2605,12 @@ app.post('/api/oci/resource-manager/stacks', async (req, res) => {
     };
 
     // Create a ZIP file with the Terraform configuration
-    const archiver = require('archiver');
+    const { ZipArchive } = require('archiver');
     const stream = require('stream');
     
     // Create a readable stream for the ZIP
     const zipStream = new stream.PassThrough();
-    const archive = archiver('zip', { zlib: { level: 9 } });
+    const archive = new ZipArchive({ zlib: { level: 9 } });
     
     archive.on('error', (error) => {
       console.error('Error creating ZIP:', error);

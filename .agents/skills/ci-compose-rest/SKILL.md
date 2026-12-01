@@ -1,6 +1,6 @@
 ---
 name: ci-compose-rest
-description: Manage CI Compose deployments through the local REST API, restricted to the selected configuration scope.
+description: Manage CI Compose deployments through the local REST API, including API Gateway HTTP routes, restricted to the selected configuration scope.
 ---
 
 # CI Compose REST

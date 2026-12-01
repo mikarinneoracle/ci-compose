@@ -67,7 +67,7 @@ test('deletion failure identifies replacement and warns against blind retry', as
 
 test('disabled card leaves ordinary Edit Save without autoscaling', async () => {
   const f = fixture({ enabled: false }); await f.run();
-  const create = f.requests.find(r => r.url === '/api/oci/container-instances' && r.method === 'POST');
+  const create = f.requests.find(r => r.url === '/api/oci/container-instances?configId=selected' && r.method === 'POST');
   assert.ok(create); assert.equal(create.body.autoscaling, undefined);
   assert.equal(f.requests.some(r => r.url.includes('/autoscaling/validate')), false);
   assert.equal(f.reviews.length, 0);

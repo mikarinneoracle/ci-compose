@@ -1,17 +1,18 @@
 <div align="center">
-  <img src="Boost-your-OCI-container-workflow-2.0-beta.jpeg" alt="CI Compose 2.0 BETA — OCI load balancing, auto-scaling and container workflows" width="100%">
+  <img src="Boost-your-OCI-container-workflow-100.png" alt="CI Compose — OCI container workflows" width="100%">
 </div>
 
-# CI Compose 2.0 BETA
+# CI Compose 2.0.2
 
 CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastructure (OCI) Container Instances. It provides an intuitive interface for creating, configuring, and managing container instances with support for multiple containers, sidecars, volumes, OCI File Storage Service (FSS) file systems, and networking configurations.
 
-> **BETA — 2.0.0-beta.1:** Version 2.0 introduces load balancing, deployment groups, automatic scale-out and rolling updates. These features are intended for evaluation and testing, not production use. The previous published 1.0 code is preserved on the [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0).
+> **CI Compose 2.0.2:** This stable release adds OCI API Gateway routing and security updates to the load balancing, deployment groups, automatic scale-out and rolling updates introduced in 2.0. The previous published 1.0 code is preserved on the [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0).
 
 ## Features
 
 - Create and manage OCI Container Instances
 - Automate OCI LB/NLB setup with optional master-controlled upward autoscaling
+- Configure deployment-owned OCI API Gateway HTTP routes, applied with CI Create or Edit → Save
 - Configure containers with custom images, sidecars, resource limits, and environment variables
 - Manage sidecars from the Sidecar Gallery (stock and custom sidecars)
 - Configure networking with port mappings and subnet selection. Subnet security lists are not modified automatically and must be updated manually as required.
@@ -28,11 +29,58 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 
 > **No Lock-in:** Everything created with CI Compose is a standard OCI Container Instance. You can stop using CI Compose at any time and continue managing your container instances directly through the OCI Console, CLI, or any other OCI-compatible tool. There is no vendor lock-in or proprietary format.
 
+> **2.0.2 release:** all five sidecar `2.0.2` tags are published for AMD64 and ARM64. All ten published images were CVE-scanned with zero known findings. See [security evidence and image digests](docs/SECURITY_2.0.2.md).
+
+## Release references
+
+`main` contains the current code. Git tag `2.0.2` identifies this stable release,
+and tag `latest` points to the same commit. The previous remote main is preserved
+unchanged as branch and tag [`2.0.0`](https://github.com/mikarinneoracle/ci-compose/tree/2.0.0).
+That backup is a source snapshot; its original internal version metadata is kept.
+Sidecar Docker tags are versioned separately as `:2.0.2`; their old and `latest`
+Docker tags are not overwritten by this release.
+
+## OCI API Gateway
+
+The **OCI API Gateway** card is a saved deployment template, like **LB and Auto
+Scaling**. Saving it does not deploy cloud resources, and there is no separate
+deploy button. Define the subnet/visibility, prefix and HTTP routes, save, then
+use **CI Create** or **Edit → Save** to create/update the gateway and routes.
+The card and Create summary explain this apply step.
+
+Select **This deployment / configured port** to configure a gateway before a CI
+exists, or select an active matching container as its template. Existing backend
+choices use the CI table's configuration-name/group filter. Create/Edit validates
+the actual deployment ports and resolves HTTP URLs against the new CI. When LB
+is enabled, routes use its backend port and stable listener so scale-out and
+rolling replacements retain a serving target. JSON import/preview supports
+`HTTP_BACKEND`; no Functions ID is used.
+
+Each deployment/group owns its own gateway and API deployment. Standalone Edit
+preserves the endpoint and waits for gateway cutover before deleting the original
+CI; failed cutovers retain the original. Managed Edit completes Gateway work in
+the normal rolling job. Progress/errors appear in the Gateway card and survive
+server restart through private local checkpoints.
+
+**Stop** retains the gateway/LB, returns 503 from gateway routes and drains LB
+backends. **Restart** restores deployed routes and LB traffic. **Delete** removes
+the CI/group and its owned Gateway/API deployment and LB; other deployments'
+resources and persistent external storage remain. Retained Gateway/LB resources
+can still incur charges while CIs are stopped. Removing saved Gateway settings
+takes effect on the next CI Edit → Save.
+
+Configure API Gateway management permissions in **Policies Setup**. Gateway
+HTTPS ingress and access to backend/LB ports must already be allowed; CI Compose
+does not change security rules. Routes are created without gateway authentication.
+Existing gateway subnet/visibility and route prefix are immutable here. See the
+[REST contract](LOCAL_REST_ENDPOINTS.md#oci-api-gateway) and
+[Codex workflow](skills/ci-compose-rest/references/api-gateway.md).
+
 ## LB and Auto Scaling
 
 The **LB and Auto Scaling** configuration card defines an OCI Load Balancer (LB) or Network Load Balancer (NLB), backend port, readiness check and minimum/maximum instance counts. Counts include the master. Automatic scale-out is optional: with it OFF, the controller maintains the configured minimum without adding instances in response to load.
 
-The [`mikarinneoracle/ci-sidecar-autoscaler:0.1.1`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) controller is added automatically to the master. One image tag supports x86/amd64 and ARM/arm64. Replicas receive every application container and sidecar, including LogWriter, with the same environment and volume mounts; only the controller is excluded. Each deployment group creates its own LB/NLB and identifies its resources using a shared group tag. Adopting an arbitrary existing balancer is not supported.
+The [`mikarinneoracle/ci-sidecar-autoscaler:2.0.2`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) controller is added automatically to the master. One image tag supports x86/amd64 and ARM/arm64. Replicas receive every application container and sidecar, including LogWriter, with the same environment and volume mounts; only the controller is excluded. Each deployment group creates its own LB/NLB and identifies its resources using a shared group tag. Adopting an arbitrary existing balancer is not supported.
 
 ### Configure and apply
 
@@ -67,9 +115,9 @@ For a running, healthy LB-backed group, the master's **Restart group** performs 
 
 The LB/NLB resource, IP, listener, Container Instance IDs and deployed configuration remain. Backend drain flags and the temporary maintenance tag change during the operation. At least one healthy peer must remain before restarting a member of a multi-instance group. A single-instance group has an interruption; drain time limits and application behavior can still affect long-lived connections. [OCI stop/restart discards ephemeral storage](https://docs.oracle.com/en-us/iaas/Content/container-instances/restarting-a-container-instance.htm); use external persistent storage for data that must survive.
 
-**Upgrade first:** rolling restart requires the updated `mikarinneoracle/ci-sidecar-autoscaler:0.1.1` controller with maintenance acknowledgement. Apply it once through master **Edit → Save** before using this feature on an existing group. An older controller cannot acknowledge the pause, so no member is restarted; cancel that preflight, upgrade, then retry. Pause failures before any drain/restart can be cancelled; later failures retain the pause and use **Resume update**. Completed member cycles are not repeated after lost responses or a server restart.
+**Upgrade first:** rolling restart requires the updated `mikarinneoracle/ci-sidecar-autoscaler:2.0.2` controller with maintenance acknowledgement. Apply it once through master **Edit → Save** before using this feature on an existing group. An older controller cannot acknowledge the pause, so no member is restarted; cancel that preflight, upgrade, then retry. Pause failures before any drain/restart can be cancelled; later failures retain the pause and use **Resume update**. Completed member cycles are not repeated after lost responses or a server restart.
 
-**Stop group** continues to stop the controller first and then every replica, leaving the LB/NLB allocated. **Restart group** on an already stopped/mixed-state group (or without an ACTIVE LB) uses the coordinated start/restart path: replicas first, master last. That recovery path is not advertised as uninterrupted rolling image refresh. Replica individual lifecycle controls remain unavailable. All operations preview the group and require confirmation; progress is in the LB modal. Controller image compatibility, new image contents and availability must be verified in the target OCI environment; local regression coverage is not cloud acceptance.
+**Stop group** continues to stop the controller first and then every replica, leaving the LB/NLB allocated with drained backends; deployed Gateway routes return 503. **Restart group** on an already stopped/mixed-state group (or without an ACTIVE LB) uses the coordinated start/restart path: replicas first, master last. It undrains the restarted backends and restores Gateway HTTP routes. That recovery path is not advertised as uninterrupted rolling image refresh. Replica individual lifecycle controls remain unavailable. All operations preview the group and require confirmation; progress is in the LB modal. Controller image compatibility, new image contents and availability must be verified in the target OCI environment; local regression coverage is not cloud acceptance.
 
 The [PHP lab](labs/autoscaling-php.html) includes a rolling-restart acceptance procedure with light traffic, backend-health checks and version verification.
 
@@ -83,7 +131,7 @@ The [PHP lab](labs/autoscaling-php.html) includes a rolling-restart acceptance p
 
 Static OCI tags identify the group, role, deployment revision and compact configuration. Runtime health and operation progress are not continuously written to master tags. Controller runtime state lives in memory and is reconstructed from resources; the UI cache and resumable job checkpoints are stored locally under `.ci-compose/`. Keep this directory when restarting or upgrading CI Compose, and do not run overlapping operations against the same group. The master-only controller is not a highly available control plane: losing it stops further automatic scaling, while existing resources remain.
 
-> **Network configuration is the user's responsibility.** CI Compose does not change security lists, NSG rules, routes or port access. Configure client-to-LB and LB-to-backend connectivity separately. Use immutable image digests or keep image tags unchanged while automatic scale-out is enabled: a newly created replica can otherwise pull a different image from retained instances. Enabling automatic scale-out asks for acknowledgement of this risk.
+> **Network configuration is the user's responsibility.** CI Compose does not change security lists, NSG rules, routes or port access. Configure client-to-Gateway/LB, Gateway-to-LB/backend and LB-to-backend connectivity separately. Use immutable image digests or keep image tags unchanged while automatic scale-out is enabled: a newly created replica can otherwise pull a different image from retained instances. Enabling automatic scale-out asks for acknowledgement of this risk.
 
 - [Architecture, settings, IAM and image build/publish instructions](docs/AUTOSCALING.md)
 - [Rolling updates and deployment-group lifecycle](docs/ROLLING_UPDATES.md)
@@ -109,6 +157,16 @@ Use any runtime or tooling in sidecars without impacting the application image.
 - **Kubernetes-style patterns, simplified**
 Gain multi-container and sidecar benefits without managing Kubernetes clusters.
 
+## What's New in 2.0.2
+
+- **OCI API Gateway:** deployment-owned gateway creation with CI Create/Edit, HTTP backend route
+  editor, JSON preview/import and lifecycle status. Backend deployments use the
+  same project-name/group filter as the CI table.
+- **Security updates:** patched Node runtime and dependency lockfiles for the app,
+  controller and gallery sidecar build sources. Runtime images omit npm/yarn and
+  refresh Alpine packages. Image publication/deployment is a separate release step.
+- **Codex support:** dedicated selected-configuration API Gateway REST workflow.
+
 ## What's New in 2.0.0-beta.1
 
 - **LB/NLB deployment groups:** master-only controller, backend registration, minimum/maximum instance counts and optional response-time-based scale-out.
@@ -122,7 +180,7 @@ Gain multi-container and sidecar benefits without managing Kubernetes clusters.
 
 **Beta validation:** local regression tests cover configuration validation, controller behavior, rolling updates, recovery and group operations. A hands-on OCI LB/PHP acceptance run has demonstrated initial LB/backend creation, rolling updates, replica sidecar retention, automatic scale-out from two to three instances with all three backends healthy, and group deletion. This does not establish production readiness or equivalent cloud acceptance for every NLB, architecture and failure scenario. Maximum-four scale-out has not yet been demonstrated in that run. A subsequent three-member OCI rolling restart completed successfully; a scoped live read confirmed all members ACTIVE, all backends healthy and the operation released. Application-image version changes and uninterrupted HTTP traffic during that restart were not independently verified.
 
-The app version is **2.0.0-beta.1**; the separately published controller remains **0.1.1**, and the PHP lab image remains **0.1.0**. The [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0) preserves the remote main revision from before this beta publication. See [rolling update documentation](docs/ROLLING_UPDATES.md) before operating managed groups.
+The app version is **2.0.2**; the controller and four gallery sidecars use the unified **2.0.2** multi-platform release. The unrelated PHP lab application remains **0.1.0**. The [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0) preserves the remote main revision from before this beta publication. See [rolling update documentation](docs/ROLLING_UPDATES.md) before operating managed groups.
 
 ## Earlier changes in 1.0.0
 
@@ -236,7 +294,7 @@ for repeat runs; individual scenarios were not independently recorded in this se
 
 Before you begin, ensure you have:
 
-- **Node.js** installed (version 14 or higher recommended)
+- **Node.js 22.23.5 or later in the 22.x LTS line** (or Node 24.22.3+ / 26.13.1+ LTS). Use `nvm install && nvm use` with the included `.nvmrc`. Node 20 and older are unsupported.
 - **Oracle Cloud Infrastructure (OCI) CLI** properly configured with valid credentials
 
 ### Installation
@@ -263,6 +321,22 @@ Before you begin, ensure you have:
    ```
    
    The application will start on `http://localhost:3000` by default.
+
+### Runtime security updates
+
+The 2026-12-01 update targets Node 22.23.5, including the fixes in the
+[November 2026 Node.js security release](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases/).
+The application and controller lockfiles include updated OCI SDK, Express and
+YAML dependencies. Archiver 8 uses `ZipArchive`; scoped `minimatch` overrides
+for nodemon and readdir-glob remove the remaining vulnerable matcher versions.
+Keep both overrides until the upstream packages require a patched matcher.
+
+Use the Node version from `.nvmrc` before `npm ci` and restarting the server.
+This repository update does not replace an already installed system Node binary. Gallery and controller images use the unified `2.0.2` tag for both architectures; saved deployments retain their explicit old image references until reviewed and updated.
+Rebuild and deploy the autoscaler and Node lab images to apply their pinned base
+image updates; running containers and previously published images are unchanged.
+Run `npm audit` here and `npm --prefix server/autoscaling audit` to check both
+independent dependency trees.
 
 ### Configuration
 
@@ -311,7 +385,7 @@ Use **Policies Setup** in the navigation to configure OCI dynamic groups and pol
 **Dynamic Group & Policies Setup for Sidecars:** CI Compose can use an OCI Dynamic Group and policies to enable resource principal authentication for container instances. After selecting a compartment in the Policies Setup modal, the application will generate:
 
 - **Dynamic Group Rule:** A rule that matches all container instances in the selected compartment. The dynamic group is named "ci-compose" and uses your active domain from the root compartment.
-- **Policies:** Required policies for the dynamic group to manage resources in the selected compartment. These include permissions for Object Storage, Logging, Vault/Secrets, Networking, Compute, Resource Manager, Container Instances, Autonomous Database, and the LB/NLB and metrics access needed by the controller. Logging uses `use log-content` to allow sidecars to read log content and write entries to existing logs; it does not grant permission to create logs or log groups.
+- **Policies:** Required policies for the dynamic group to manage resources in the selected compartment. These include permissions for Object Storage, Logging, Vault/Secrets, Networking, Compute, Resource Manager, Container Instances, Autonomous Database, API Gateway, and the LB/NLB and metrics access needed by the controller. Logging uses `use log-content` to allow sidecars to read log content and write entries to existing logs; it does not grant permission to create logs or log groups.
 
 Click the "Create/Update Dynamic Group" and "Create/Update Policies" buttons to apply these configurations. The dynamic group is created in the root compartment, while policies are created in the selected compartment. These policies are required when sidecars run as resource principal to access OCI services.
 
@@ -321,7 +395,7 @@ Click the "Create/Update Dynamic Group" and "Create/Update Policies" buttons to 
 
 ## Requirements
 
-- Node.js (Node.js 22+ for the bundled load generator)
+- Node.js (use the patched LTS version in `.nvmrc`, also for the bundled load generator)
 - OCI CLI available on the CI Compose server for the LB subnet selector
 - Access to an OCI tenancy with the appropriate permissions to use Container Instances, Networking, Logging, Vault, Object Storage, and File Storage services, where applicable
 - OCI SDK credentials configured (via `~/.oci/config` or environment variables)

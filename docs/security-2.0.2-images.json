@@ -1,0 +1,259 @@
+{
+  "release": "2.0.2",
+  "reviewDate": "2026-12-01",
+  "publication": "published to Docker Hub; all five multi-platform manifests and ten remote CVE scans verified",
+  "scanner": {
+    "version": "v0.76.2",
+    "url": "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_macOS-ARM64.tar.gz",
+    "sha256": "ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8"
+  },
+  "databaseUpdatedAt": "2026-12-01T01:08:25.669255631Z",
+  "images": [
+    {
+      "component": "os",
+      "architecture": "amd64",
+      "before": {
+        "MEDIUM": 58,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 63
+      },
+      "after": {},
+      "localImageId": "sha256:ff229b5ce5faa8f01669099223903823fef108a2f509ca065143619e75e6a533",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-os@sha256:ff229b5ce5faa8f01669099223903823fef108a2f509ca065143619e75e6a533"
+      ]
+    },
+    {
+      "component": "os",
+      "architecture": "arm64",
+      "before": {
+        "MEDIUM": 58,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 64
+      },
+      "after": {},
+      "localImageId": "sha256:cd773285c424a0f72a9cb292584e4042e3e96e451a7ffe697653000ad9c1cebc",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-os@sha256:cd773285c424a0f72a9cb292584e4042e3e96e451a7ffe697653000ad9c1cebc"
+      ]
+    },
+    {
+      "component": "log",
+      "architecture": "amd64",
+      "before": {
+        "MEDIUM": 58,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 63
+      },
+      "after": {},
+      "localImageId": "sha256:3cb7836b532d42f79bdef72a31787c86ed09243fdbf5627938be8501f0146eda",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-log@sha256:3cb7836b532d42f79bdef72a31787c86ed09243fdbf5627938be8501f0146eda"
+      ]
+    },
+    {
+      "component": "log",
+      "architecture": "arm64",
+      "before": {
+        "MEDIUM": 58,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 64
+      },
+      "after": {},
+      "localImageId": "sha256:f635141000a2af29072b8da1b02e41c56c5d8a758c108400d565963ff57a2df6",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-log@sha256:f635141000a2af29072b8da1b02e41c56c5d8a758c108400d565963ff57a2df6"
+      ]
+    },
+    {
+      "component": "vault",
+      "architecture": "amd64",
+      "before": {
+        "MEDIUM": 58,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 63
+      },
+      "after": {},
+      "localImageId": "sha256:6c3e00a0639f4951c520d50af1513b08a5cbf0c0bf3d567b75522c7ed4fbd2a9",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-vault@sha256:6c3e00a0639f4951c520d50af1513b08a5cbf0c0bf3d567b75522c7ed4fbd2a9"
+      ]
+    },
+    {
+      "component": "vault",
+      "architecture": "arm64",
+      "before": {
+        "MEDIUM": 58,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 64
+      },
+      "after": {},
+      "localImageId": "sha256:6f98e44df06c99c8c2f18fce8583c905b3d7bf9fcc550e6834c21f2ed7627005",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-vault@sha256:6f98e44df06c99c8c2f18fce8583c905b3d7bf9fcc550e6834c21f2ed7627005"
+      ]
+    },
+    {
+      "component": "adbwallet",
+      "architecture": "amd64",
+      "before": {
+        "MEDIUM": 59,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 67
+      },
+      "after": {},
+      "localImageId": "sha256:57cbafbc3a6dbf0bd9745a7700a75f54c9438ec80d06b1cffb6d2f1490e0943b",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-adbwallet@sha256:57cbafbc3a6dbf0bd9745a7700a75f54c9438ec80d06b1cffb6d2f1490e0943b"
+      ]
+    },
+    {
+      "component": "adbwallet",
+      "architecture": "arm64",
+      "before": {
+        "MEDIUM": 59,
+        "LOW": 59,
+        "CRITICAL": 5,
+        "HIGH": 67
+      },
+      "after": {},
+      "localImageId": "sha256:486fc2cbd64fc9604540ee580248235db458f1695d660fd5e9b1d6118f6631a2",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-adbwallet@sha256:486fc2cbd64fc9604540ee580248235db458f1695d660fd5e9b1d6118f6631a2"
+      ]
+    },
+    {
+      "component": "autoscaler",
+      "architecture": "amd64",
+      "before": {
+        "MEDIUM": 20,
+        "LOW": 5,
+        "HIGH": 13
+      },
+      "after": {},
+      "localImageId": "sha256:0f0c6ce11fac71c0d52e979182aebcfc39e5ea3082bb4ba611df78036f26105f",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-autoscaler@sha256:0f0c6ce11fac71c0d52e979182aebcfc39e5ea3082bb4ba611df78036f26105f"
+      ]
+    },
+    {
+      "component": "autoscaler",
+      "architecture": "arm64",
+      "before": {
+        "MEDIUM": 20,
+        "LOW": 5,
+        "HIGH": 13
+      },
+      "after": {},
+      "localImageId": "sha256:c9b32a505e91577cef98fc74383af51f02b92b04aee04ab046665c90aec93647",
+      "localRepoDigests": [
+        "mikarinneoracle/ci-sidecar-autoscaler@sha256:c9b32a505e91577cef98fc74383af51f02b92b04aee04ab046665c90aec93647"
+      ]
+    }
+  ],
+  "publishedManifests": {
+    "os": {
+      "image": "mikarinneoracle/ci-sidecar-os:2.0.2",
+      "digest": "sha256:8a50f77eaa16efc91bc53460ece6c004df8bfbabde8c488fbe2721fecbe34f21",
+      "platforms": {
+        "amd64": "sha256:5f3c92dc27bfcd4365b4fa8dacb7dfd322655ef426363dc459ba6ef19947aa62",
+        "arm64": "sha256:e2a896b05b8f0330d77ac95b2786eea4dae12f616529b75cb6c85eeff0d3cb91"
+      },
+      "scans": {
+        "amd64": {
+          "total": 0,
+          "platformDigest": "sha256:5f3c92dc27bfcd4365b4fa8dacb7dfd322655ef426363dc459ba6ef19947aa62"
+        },
+        "arm64": {
+          "total": 0,
+          "platformDigest": "sha256:e2a896b05b8f0330d77ac95b2786eea4dae12f616529b75cb6c85eeff0d3cb91"
+        }
+      }
+    },
+    "log": {
+      "image": "mikarinneoracle/ci-sidecar-log:2.0.2",
+      "digest": "sha256:ada8fdd48a0926219c1eb78dd61b70cef92e0ad81864e6f55f987f937d896804",
+      "platforms": {
+        "amd64": "sha256:6dfe6099cdf783aa2d4219a515f3e2e5867e2a2634f78ba3895cbe6e41f872c1",
+        "arm64": "sha256:1e6a8c8140e8e60a9cde1f5f8dda32b32b5521648f89b3b0e32404254ec828f8"
+      },
+      "scans": {
+        "amd64": {
+          "total": 0,
+          "platformDigest": "sha256:6dfe6099cdf783aa2d4219a515f3e2e5867e2a2634f78ba3895cbe6e41f872c1"
+        },
+        "arm64": {
+          "total": 0,
+          "platformDigest": "sha256:1e6a8c8140e8e60a9cde1f5f8dda32b32b5521648f89b3b0e32404254ec828f8"
+        }
+      }
+    },
+    "vault": {
+      "image": "mikarinneoracle/ci-sidecar-vault:2.0.2",
+      "digest": "sha256:f356a07d61685959b56210225cf75c1265449342f355e991c6b44fe00f8ff890",
+      "platforms": {
+        "amd64": "sha256:6b25faab6305d18f46199194aaafe0c69b31a3c98a26c4bb49394eb409b9244b",
+        "arm64": "sha256:4dd4e7f5878cfd42737a257669f83efc429980782fa132c93eec4cf1caf5d18b"
+      },
+      "scans": {
+        "amd64": {
+          "total": 0,
+          "platformDigest": "sha256:6b25faab6305d18f46199194aaafe0c69b31a3c98a26c4bb49394eb409b9244b"
+        },
+        "arm64": {
+          "total": 0,
+          "platformDigest": "sha256:4dd4e7f5878cfd42737a257669f83efc429980782fa132c93eec4cf1caf5d18b"
+        }
+      }
+    },
+    "adbwallet": {
+      "image": "mikarinneoracle/ci-sidecar-adbwallet:2.0.2",
+      "digest": "sha256:5ab31959e3ea0ef9463c172746ab9836b95ac9e637b050f2aaa1f0c893458f37",
+      "platforms": {
+        "amd64": "sha256:9284936635b3dcdc9718f940f88fd0b7d915e0dba903e769de7b568776ac6866",
+        "arm64": "sha256:634259244027ddafa8244d3e383ffa0e5ede1fc9759e24a855f918766264e98c"
+      },
+      "scans": {
+        "amd64": {
+          "total": 0,
+          "platformDigest": "sha256:9284936635b3dcdc9718f940f88fd0b7d915e0dba903e769de7b568776ac6866"
+        },
+        "arm64": {
+          "total": 0,
+          "platformDigest": "sha256:634259244027ddafa8244d3e383ffa0e5ede1fc9759e24a855f918766264e98c"
+        }
+      }
+    },
+    "autoscaler": {
+      "image": "mikarinneoracle/ci-sidecar-autoscaler:2.0.2",
+      "digest": "sha256:1be7b4c88001ff2e607919904cb230f53324a92285182076d11c2a12d349c395",
+      "platforms": {
+        "amd64": "sha256:d0973ea89ffadb107b41e2529e4025d406e44c4d6216fc012c19f15fa4a8341b",
+        "arm64": "sha256:1979d0450fc3849b320a9dad8e00ce78996aef24dc87474fc7970a036f3df080"
+      },
+      "scans": {
+        "amd64": {
+          "total": 0,
+          "platformDigest": "sha256:d0973ea89ffadb107b41e2529e4025d406e44c4d6216fc012c19f15fa4a8341b"
+        },
+        "arm64": {
+          "total": 0,
+          "platformDigest": "sha256:1979d0450fc3849b320a9dad8e00ce78996aef24dc87474fc7970a036f3df080"
+        }
+      }
+    }
+  },
+  "previousRemoteSnapshot": {
+    "branch": "2.0.0",
+    "tag": "2.0.0",
+    "commit": "1379b7af36eb0b11967c19fc019dd868a4b038e8"
+  },
+  "gallerySourcePublication": "Local ci-stack-mgr checkout updated; separate remote source publication pending explicit approval"
+}

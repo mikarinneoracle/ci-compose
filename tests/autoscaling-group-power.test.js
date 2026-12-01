@@ -15,14 +15,14 @@ function fixture(t, { stopped = false, balancer = true } = {}) {
   const instances = new Map(['master','child-1','child-2'].map((id,n) => [id, { id, displayName: id, compartmentId: 'compartment',
     lifecycleState: stopped ? 'INACTIVE' : 'ACTIVE', ip: `10.0.0.${n+1}`, freeformTags: { [GROUP_TAG]: 'group', [ROLE_TAG]: n ? 'child' : 'master', ciComposeConfig: 'static' } }]));
   const lb = { id: 'lb', compartmentId: 'compartment', lifecycleState: 'ACTIVE', freeformTags: { [GROUP_TAG]: 'group' } };
-  const events = []; let lost = null; let health = true; let late = false; let now = 1000;
+  const drained = new Set(); const events = []; let lost = null; let health = true; let late = false; let now = 1000;
   const adapter = {
     async listInstances() { return structuredClone([...instances.values()]); },
     async getTaggedInstance(id) { return { instance: structuredClone(instances.get(id)) }; },
     async getInstance(id) { return structuredClone(instances.get(id)); },
     async privateIp(i) { return i.ip; },
     async findBalancer() { return balancer ? structuredClone(lb) : null; },
-    async backendStatus(id, ip) { events.push(`health:${ip}`); return health ? 'OK' : 'CRITICAL'; },
+    async backendStatus(id, ip) { events.push(`health:${ip}`); return drained.has(ip) ? 'DRAINING' : health ? 'OK' : 'CRITICAL'; },
     async setGroupInstancePower(id, role, action) {
       const instance = instances.get(id); assert.equal(instance.freeformTags[ROLE_TAG], role);
       if (role === 'child') assert.equal(instances.get('master').lifecycleState, 'INACTIVE');
@@ -32,11 +32,13 @@ function fixture(t, { stopped = false, balancer = true } = {}) {
       if (lost === `${action}:${id}`) { lost = null; throw new Error('Lost power response'); }
     }
   };
-  for (const name of ['deleteGroupInstance','createChild','updateTags','register','deregister','drainBackend','deleteBalancer','sealRevision']) adapter[name] = async () => assert.fail(`Power operation must not call ${name}`);
+  for (const name of ['deleteGroupInstance','createChild','updateTags','register','deregister','deleteBalancer','sealRevision']) adapter[name] = async () => assert.fail(`Power operation must not call ${name}`);
+  adapter.drainBackend = async (id, ip) => { events.push(`drain:${ip}`); drained.add(ip); };
+  adapter.resumeBackend = async (id, ip) => { events.push(`resume:${ip}`); drained.delete(ip); };
   const context = { settings, adapter, master: structuredClone(instances.get('master')), configuration: { id: 'selected', revision: 1 } };
   const options = { directory, createContext: async () => ({ adapter }), clock: () => now, delay: async ms => { now += ms; }, schedule() {} };
   const jobs = new RollingJobs(options);
-  return { settings, instances, events, context, adapter, options, jobs, lb,
+  return { drained, settings, instances, events, context, adapter, options, jobs, lb,
     lose: value => { lost = value; }, healthy: value => { health = value; }, late: () => { late = true; },
     async start(kind) { const plan = await operationPlan(context, kind); delete plan.restartMode; return jobs.startOperation(context, kind, plan); } };
 }
@@ -53,7 +55,7 @@ test('Stop group stops controller first, captures late children, and preserves a
   assert.equal(f.events.some(e => e.startsWith('health:')), false);
 });
 
-test('Restart group cycles replicas one at a time, waits for health and starts controller last without LB writes', async t => {
+test('Restart group cycles replicas one at a time, waits for health and starts controller last and restores stopped backend traffic', async t => {
   const f = fixture(t); const job = await f.start('restart'); await f.jobs.run(job.id);
   const result = f.jobs.get(job.id, 'selected'); assert.equal(result.status, 'complete', result.error);
   const actions = f.events.filter(e => !e.startsWith('health:'));
@@ -61,7 +63,7 @@ test('Restart group cycles replicas one at a time, waits for health and starts c
   for (const id of ['child-1','child-2']) assert.equal(actions.indexOf(`start:${id}`), actions.indexOf(`stop:${id}`)+1);
   assert.ok(f.events.indexOf('health:10.0.0.3') < f.events.indexOf('start:master'));
   assert.ok([...f.instances.values()].every(i => i.lifecycleState === 'ACTIVE'));
-  assert.equal(result.completed, 3); assert.match(result.message, /LB\/NLB unchanged/);
+  assert.equal(result.completed, 3); assert.match(result.message, /LB\/NLB retained/);
 });
 
 test('Restart starts an already stopped group even when no balancer exists', async t => {
@@ -108,4 +110,12 @@ test('OCI group power adapter uses fresh ownership and ETag with SDK retries dis
   assert.ok(requests.every(([,r]) => r.retryConfiguration));
   instance.freeformTags[GROUP_TAG] = 'foreign'; await assert.rejects(adapter.setGroupInstancePower('master','master','start'), /ownership/);
   assert.equal(requests.length, 2);
+});
+
+test('Stop drains owned LB backends and a subsequent Restart restores traffic before health checks', async t => {
+  const f = fixture(t); const stopped = await f.start('stop'); await f.jobs.run(stopped.id);
+  assert.equal(f.jobs.get(stopped.id, 'selected').status, 'complete'); assert.equal(f.drained.size, 3);
+  const restarted = await f.start('restart'); await f.jobs.run(restarted.id);
+  const result = f.jobs.get(restarted.id, 'selected'); assert.equal(result.status, 'complete', result.error);
+  assert.equal(f.drained.size, 0); assert.ok(f.events.indexOf('resume:10.0.0.3') < f.events.lastIndexOf('start:master'));
 });

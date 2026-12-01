@@ -32,3 +32,22 @@ Start with minimum 2, maximum 4 and automatic scale-out OFF. Save the project re
 ## Record the result
 
 Record configuration ID, tested commit, architecture, image references/digests when available, job IDs, min/max and signal settings, observed size/health, HTTP success/error counts and any unresolved errors. Exclude credentials and application secrets. Mark each check passed, failed or not run; local tests alone do not count as agent/cloud acceptance.
+
+
+## 2.0.2 Gateway and security acceptance
+
+Use the versioned `2.0.2` controller/gallery images and the patched Node version
+from `.nvmrc`. Local CVE scans and synthetic image tests do not establish OCI
+acceptance. When Gateway coverage is authorized for the selected configuration:
+
+- Save a Gateway HTTP template and verify there is no separate deploy step.
+- Create a CI/group and inspect its automatic Gateway operation to ACTIVE.
+- Edit → Save; confirm the endpoint is preserved and routes use the new CI or
+  stable owned LB. For standalone replacement, retain the original on cutover failure.
+- Stop: verify CIs are INACTIVE, LB backends drained and Gateway returns 503.
+- Restart: verify active/healthy backends and restored Gateway HTTP routes.
+- Delete: verify only this deployment's CI/group, LB and Gateway/API deployment
+  disappear. Other deployments and persistent storage must remain untouched.
+
+Report lifecycle and actual traffic evidence separately. Never broaden networking
+or IAM implicitly to make acceptance pass.

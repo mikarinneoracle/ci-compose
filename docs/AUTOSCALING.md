@@ -23,7 +23,7 @@ flowchart LR
 1. Save/select a shared configuration with the target region and compartment. Configure the application's port, volumes and optional FSS normally.
 2. Open the main page's **LB and Auto Scaling → + Add** box. Select **Enable Load Balancing**. Automatic scale-out is enabled separately with **Enable automatic scale-out**. Select the backend port from the configuration’s ports; no application container name is required. The port must be assigned to a container in the deployment.
 3. Choose OCI LB or NLB, its name, listener, visibility and one existing subnet. The backend set name is derived from the shared configuration name, converted to allowed characters and limited to 32 characters. The subnet list is fetched with OCI CLI using the selected shared configuration’s profile, region and compartment; the saved LB subnet or configuration default subnet is selected when available. OCI CLI must be installed on the server. The controller discovers its own balancer using `ciComposeGroup`, creates it if missing, and reconciles the group’s backend set, readiness policy and listener. New configurations cannot adopt an arbitrary existing LB/NLB OCID. Each new master deployment receives a new group UUID.
-4. Enter the controller image `mikarinneoracle/ci-sidecar-autoscaler:0.1.1`. The single version tag contains amd64 and arm64 variants. The controller is injected automatically; do not add it from the ordinary sidecar gallery or copy it manually.
+4. Enter the controller image `mikarinneoracle/ci-sidecar-autoscaler:2.0.2`. The single version tag contains amd64 and arm64 variants. The controller is injected automatically; do not add it from the ordinary sidecar gallery or copy it manually.
 5. Configure an HTTP readiness endpoint, select its port from the configuration’s ports, expected status and timeout. For TCP/UDP applications this is a separate application readiness endpoint. HTTP probes require HTTP-accessible backends; HTTPS listener/certificate management and HTTPS-encrypted backend probes are not implemented.
 6. Optionally enable automatic scale-out and select its signal and maximum replica count. Configure minimum and maximum instances, including the master. The controller creates the minimum immediately. With automatic scale-out disabled, the group starts at its minimum and does not grow based on load. Set minimum 2 or more for updates with a serving peer. Configure the rolling update drain time (default 30 seconds).
 7. Configure the shared dynamic group and its policies through **Policies Setup** before deployment, then save the configuration. Deployment does not create master-specific IAM resources. For an existing deployment without a controller, open its details and use **Edit → Save**: review the notice and confirmation to create a replacement master with the controller, then delete the original instance. IP addresses may change and ephemeral data is lost. If replacement creation fails, the original is retained. This does not wait for LB readiness or IAM propagation before removing the original. For a new deployment, review the full deployment summary and create the master through **Create**. For an existing master, **Edit → Save** queues a server-side rolling update of the master and replicas. Each backend is drained and each replacement must become healthy before the next member is removed. Saved instance bounds, scale-out enablement, scaling signal/probe, cooldown and drain time apply only through this Save. A progress dialog follows the operation. The master is deleted before its replacement is created; healthy replicas serve during this interval. See [Rolling application updates](ROLLING_UPDATES.md) for fixed-size groups, resizing, availability requirements and failure recovery.
@@ -41,15 +41,15 @@ Child names use the complete master deployment name (`nginx 1 auto-scaled 1`, `n
 
 ## Group Stop and rolling Restart
 
-Runtime-mode masters expose **Stop group** and **Restart group**. Both require selected-scope preview, confirmation and an unchanged plan token. Individual managed-member power endpoints are rejected. Standalone behavior is unchanged.
+Runtime-mode masters expose **Stop group** and **Restart group**. Both require selected-scope preview, confirmation and an unchanged plan token. Individual managed-member power endpoints are rejected. Standalone gateway deployments use their scoped CI lifecycle operations.
 
 For an all-ACTIVE group with an ACTIVE owned LB/NLB, Restart is a rolling restart. The server writes `ciComposeMaintenance=restart:<jobId>:requested` on the LB; the updated controller acknowledges `:paused` only after its previous reconciliation tick has finished. While that marker exists, the controller performs no reconciliation or scale-out. The marker also pauses a newly restarted controller. These are operation-level writes, not a renewable lease; no master metadata is updated.
 
 The server drains the master and then each replica one at a time, waits the configured drain interval, performs checkpointed stop/start, clears the drain flag and waits for readiness/backend health before continuing. A healthy serving peer is required before taking a member out of a multi-instance group; a single-member group has an interruption. IDs, deployed environment/image references, LB IP and listener are retained. Refreshing a mutable tag may fetch new image contents; changing the tag/digest or environment requires Edit → Save. OCI stop/restart loses ephemeral storage. After final health checks the maintenance tag is cleared, scaling measurements reset and cooldown restarts. Failure preserves the pause; Resume adopts already accepted power actions rather than repeating completed cycles.
 
-Existing groups first need master Edit → Save with the updated controller `0.1.1` that supports maintenance acknowledgement. Without acknowledgement no member is drained/stopped. A failed rolling-restart preflight can be cancelled before any drain/power step: only its own maintenance marker is cleared, and the group lock is released. A foreign maintenance owner, changed resource ownership or missing ETag fails closed. LB/NLB maintenance updates use the service-specific version ETag; drain/undrain preserve other backend attributes.
+Existing groups first need master Edit → Save with the `2.0.2` controller that includes maintenance acknowledgement (introduced in `0.1.1`). Without acknowledgement no member is drained/stopped. A failed rolling-restart preflight can be cancelled before any drain/power step: only its own maintenance marker is cleared, and the group lock is released. A foreign maintenance owner, changed resource ownership or missing ETag fails closed. LB/NLB maintenance updates use the service-specific version ETag; drain/undrain preserve other backend attributes.
 
-Stop group retains the controller-first, then all-replicas stop path without changing LB/backend configuration. Restart of a stopped/mixed-state group, or without an ACTIVE LB, retains the coordinated power path (replicas first, master last). Older persisted power jobs keep their saved semantics. All operations require runtime-mode groups; legacy groups upgrade through Edit → Save. Tests exercise scope, pause acknowledgement, healthy peers, drain/power ordering, lost responses and restart recovery; selected-scope OCI acceptance of rolling restart is pending.
+Stop group stops the controller first, then all replicas, and drains their owned LB backends. Gateway routes, when configured, return 503. Gateway/LB resources remain allocated. Restart of a stopped/mixed-state group, or without an ACTIVE LB, retains the coordinated power path (replicas first, master last). Persisted power jobs retain their fences and remain resumable; stopped-backend drain checkpoints are idempotent. All operations require runtime-mode groups; legacy groups upgrade through Edit → Save. Tests exercise scope, pause acknowledgement, healthy peers, drain/power ordering, lost responses and restart recovery; selected-scope OCI acceptance of rolling restart is pending.
 
 ## Resource Manager export and standalone-only Duplicate
 
@@ -153,7 +153,7 @@ Save this under `projectResources.autoscaling` alongside the existing ports, vol
   "enabled": true,
   "scaleOutEnabled": true,
   "automatePolicies": false,
-  "controllerImage": "mikarinneoracle/ci-sidecar-autoscaler:0.1.1",
+  "controllerImage": "mikarinneoracle/ci-sidecar-autoscaler:2.0.2",
   "minReplicas": 1,
   "maxReplicas": 3,
   "cooldownSeconds": 300,
@@ -192,9 +192,9 @@ npm ci
 npm test
 # The controller has its own minimal, version-locked SDK package set.
 # Requires Docker Hub authentication as an account allowed to push to mikarinneoracle:
-./scripts/publish-autoscaler.sh 0.1.1
+./scripts/publish-autoscaler.sh 2.0.2
 # Verify that the registry manifest contains both platforms:
-docker buildx imagetools inspect mikarinneoracle/ci-sidecar-autoscaler:0.1.1
+docker buildx imagetools inspect mikarinneoracle/ci-sidecar-autoscaler:2.0.2
 ```
 
 The publish script builds `linux/amd64,linux/arm64` with `Dockerfile.autoscaler` and pushes only the versioned Docker Hub tag. It does not overwrite the existing sidecar images or publish `latest`. Deployment injects `CI_COMPOSE_AUTOSCALING` with non-secret settings; OCI supplies Resource Principal authentication. No host OCI keys are embedded in the image.
@@ -238,7 +238,7 @@ The standalone [PHP lab](../labs/autoscaling-php.html) uses one Apache/PHP appli
 
 ## Image release — 2026-11-02
 
-- Controller published to Docker Hub: `mikarinneoracle/ci-sidecar-autoscaler:0.1.1`. Index digest: `sha256:6db5ae97740b2675aebe33db7d27d5cc2820dbc30b1acdcd9dda64652df187ab`.
+- Controller published to Docker Hub: `mikarinneoracle/ci-sidecar-autoscaler:2.0.2`. Index digest: `sha256:6db5ae97740b2675aebe33db7d27d5cc2820dbc30b1acdcd9dda64652df187ab`.
 - Node load-test image published to FRA OCIR: `fra.ocir.io/fr2nn44e4hr7/ci-compose-autoscaling-test:0.1.0`. Index digest: `sha256:c75dde0c06873da1d6e9ee87b10ecbffccc1571e67a3e9a979769077189ccf54`.
 - Both registry indexes contain linux/amd64 and linux/arm64 images; runtime smoke tests passed on both architectures.
 - `npm test`: 54 passing tests. No OCI Container Instance, LB/NLB, networking rule or IAM resource was created or modified for this image release. Cloud deployment and load-triggered scale-out remain the next acceptance-test step.
@@ -269,3 +269,30 @@ The current `0.1.1` index is `sha256:11f1dc3f68b9c66bf268c8603ffda5545666904029a
 ### First live rolling-restart observation — 2026-11-03
 
 After the controller upgrade, the selected three-member PHP group completed its rolling restart. A fresh scoped status read showed all three members ACTIVE, three OK backends and no active rolling operation. This is an observed successful lifecycle test, not verification of changed application image contents or uninterrupted traffic. The main-list refresh race that could leave an old UPDATING badge visible was repaired with overlapping-load and cache-commit regression coverage. Current local suite: 197 passed.
+
+
+## Security and unified sidecar release 2.0.2 — 2026-12-01
+
+The controller and four gallery sidecars target the unified `2.0.2` multi-platform
+tag, published for AMD64 and ARM64 and verified directly from the registry. Builds use Node 22.23.5, refreshed Alpine packages and OCI SDK 2.148.0.
+Runtime images omit npm/yarn/corepack; dependency installation stays in the build
+stage. AdbWallet uses adm-zip 0.6.1 and retains its target-database-region fix.
+Read the [security evidence and release status](SECURITY_2.0.2.md).
+
+Review existing saved image references: they are preserved, not silently migrated.
+Choose `mikarinneoracle/ci-sidecar-autoscaler:2.0.2` and reviewed `2.0.2` gallery
+sidecars, then master Edit → Save for an existing group. Power Restart refreshes
+contents at existing image references; it does not change `0.1.1` to `2.0.2`.
+The PHP lab application keeps its independent version. Historical digests/test
+observations above describe older releases and are not 2.0.2 cloud acceptance.
+
+## CI Compose 2.0.2 Gateway lifecycle integration
+
+The Gateway card is a template applied with CI Create or Edit → Save, alongside
+LB configuration. Each deployment/group owns a separate Gateway/API deployment.
+With LB enabled, its listener is the stable HTTP target; routes must use the LB
+backend port. Rolling completion includes Gateway updates; Stop drains backends
+and suspends Gateway routes (503), Restart restores traffic, and Delete removes
+only group-owned CI/LB/Gateway resources. Standalone replacement requests include
+`replacesInstanceId` and retain the original until Gateway cutover succeeds.
+See [Gateway operations](../skills/ci-compose-rest/references/api-gateway.md).

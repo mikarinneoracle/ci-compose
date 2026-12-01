@@ -160,7 +160,7 @@ Application package/lockfile and About notice use `2.0.0-beta.1`; the controller
 
 ## Group power jobs, 2026-11-03
 
-The version-2 checkpoint engine also handles `stop` and `restart` kinds. They preview all members and require confirmation plus a matching plan token. Stop freezes the controller first, then stops all discovered replicas. Restart freezes it, cycles replicas through INACTIVE → ACTIVE one at a time and checks existing LB backend health, then starts the master last. No drain/register/deregister, LB change, instance recreation or master metadata write occurs. Saved template changes are not applied by a power operation. Existing single-instance/standalone controls retain their behavior; managed generic power calls are rejected in favor of group operations.
+The version-2 checkpoint engine also handles `stop` and `restart` kinds. They preview all members and require confirmation plus a matching plan token. Stop freezes the controller first, then stops all discovered replicas. Restart freezes it, cycles replicas through INACTIVE → ACTIVE one at a time and checks existing LB backend health, then starts the master last. CI Compose 2.0.2 adds owned-backend drain on Stop and undrain during power recovery. No register/deregister, instance recreation or master metadata write occurs. Gateway completion is included in the operation; Stop uses 503 routes, Restart restores HTTP, and Delete removes the owned gateway. Saved template changes are not applied by a power operation. Standalone gateway controls follow the same scoped front-door lifecycle; managed generic power calls are rejected in favor of group operations.
 
 Each accepted power transition is recovered from its current OCI state after an ambiguous response. A persisted start-request fence prevents a successfully started child from being stopped again on Resume; the master's start fence prevents freezing it twice after a lost final-start response. Late children are appended to the private plan only after ownership validation while the controller is stopped. Failure leaves later steps untouched and remains resumable. Group restart uses existing LB health if present, otherwise ACTIVE instance state; legacy groups must upgrade through Edit → Save. Local tests cover these cases; no OCI power operation was executed during implementation, and cloud acceptance remains pending.
 
@@ -181,3 +181,17 @@ The selected PHP group's first active rolling restart reached `complete` with 3/
 The deployment list could retain UPDATING after completion because its lifecycle cache was updated before asynchronous VNIC/table rendering finished. A newer poll could discard that render, while the next identical ACTIVE response was skipped as already seen. Same-scope background loads now join an in-flight load, and the lifecycle cache is committed only after the table actually renders. Discarded renders are retried; configuration changes still invalidate old results immediately. Explicit refresh repaints even with unchanged states. Four regression cases cover slow overlapping polls, discarded renders, scope changes and forced refresh. Final local suite: 197 passed.
 
 Operation launch now tracks progress in the background; only an explicit LB-row click opens the LB modal. Confirmation and info text is shortened while retaining targets and material effects.
+
+
+## 2.0.2 unified sidecars and Gateway completion
+
+Use the reviewed `2.0.2` controller and gallery sidecar references for new groups.
+Existing groups retain their saved references until an explicit Edit → Save.
+The Gateway template is applied by CI Create/Edit, not a separate deploy action.
+Standalone replacement retains the original until Gateway cutover succeeds;
+managed updates finish Gateway changes inside the same resumable rolling job.
+With LB configured, the Gateway targets the stable owned listener. Group Stop
+drains backend traffic and returns Gateway 503; recovery restores both. Group
+Delete also removes the owned API deployment/Gateway, preserving other owners.
+Explicit `removeApiGateway` intent removes a gateway on the next Edit → Save;
+merely omitting a template does not delete a deployed endpoint.

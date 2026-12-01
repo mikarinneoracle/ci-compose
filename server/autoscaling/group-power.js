@@ -3,7 +3,7 @@ const { GROUP_TAG, ROLE_TAG } = require('./model');
 const { executeRollingRestart } = require('./rolling-restart');
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 
-// No CI metadata or LB writes. Desired power states make lost responses resumable.
+// Desired power states and drain checkpoints make lost responses resumable.
 async function executeGroupPower(engine, job, adapter) {
   if (job.restartMode === 'rolling') return executeRollingRestart(engine, job, adapter);
   const settings = job.plan.settings;
@@ -30,6 +30,14 @@ async function executeGroupPower(engine, job, adapter) {
     if (instance.lifecycleState !== 'INACTIVE') await adapter.setGroupInstancePower(id, role, 'stop');
     await engine.wait(job, 'Member stop', async () => (await read(id, role)).lifecycleState === 'INACTIVE');
     step.stopped = true; engine.persist(job);
+  };
+  const drainStopped = async (id, role) => {
+    if (job.kind !== 'stop' || !job.balancerId || job.powerSteps[id]?.drained) return;
+    await read(id, role);
+    const ip = await adapter.privateIp(await adapter.getInstance(id));
+    if (!ip) conflict('Stopped backend IP is unavailable; inspect the load balancer before resuming');
+    await adapter.drainBackend(job.balancerId, ip);
+    job.powerSteps[id].drained = true; engine.persist(job);
   };
   const start = async (id, role) => {
     const instance = await stable(id, role);
@@ -59,12 +67,13 @@ async function executeGroupPower(engine, job, adapter) {
       const instance = await read(id, role);
       if (instance.lifecycleState !== 'ACTIVE') return false;
       const ip = await adapter.privateIp(await adapter.getInstance(id));
-      // Read health only. Do not register, drain, delete or change the existing LB.
+      if (ip && await adapter.backendStatus(job.balancerId, ip) === 'DRAINING') await adapter.resumeBackend(job.balancerId, ip);
       return ip && await adapter.backendStatus(job.balancerId, ip) === 'OK';
     });
   };
   if (!job.masterStartRequested) {
     await stop(job.sourceMasterId, 'master');
+    await drainStopped(job.sourceMasterId, 'master');
     if (job.kind === 'stop') { job.powerSteps[job.sourceMasterId].done = true; job.completed = 1; engine.persist(job); }
     let quiet = 0;
     while (quiet < 3) {
@@ -80,6 +89,7 @@ async function executeGroupPower(engine, job, adapter) {
         await freeze();
         // On Resume a successfully started replica must never be stopped twice.
         if (!step.startRequested) await stop(target.id, 'child');
+        await drainStopped(target.id, 'child');
         if (job.kind === 'restart') {
           step.startRequested = true; engine.persist(job);
           await start(target.id, 'child'); await healthy(target.id, 'child');
@@ -102,8 +112,9 @@ async function executeGroupPower(engine, job, adapter) {
     job.masterStartRequested = true; engine.persist(job);
     await start(job.sourceMasterId, 'master'); await healthy(job.sourceMasterId, 'master');
   }
+  await engine.afterDeployment?.(job);
   job.status = 'complete'; job.phase = 'complete'; job.completed = job.total; job.current = null;
-  job.message = job.kind === 'stop' ? 'Group stopped: master and all replicas. LB/NLB unchanged.' : 'Group restarted: master and all replicas. LB/NLB unchanged.';
+  job.message = job.kind === 'stop' ? 'Group stopped: master and all replicas. LB/NLB retained; backends drained.' : 'Group restarted: master and all replicas. LB/NLB retained; backend traffic restored.';
   job.plan.details = null; engine.persist(job);
 }
 module.exports = { executeGroupPower };

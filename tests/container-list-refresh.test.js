@@ -11,6 +11,7 @@ function fixture() {
   const renders = []; let requests = 0;
   const config = { projectName:'PHP',compartmentId:'compartment',region:'eu-frankfurt-1' };
   const context = vm.createContext({
+    ProjectInstances: require('../public/js/project-instances'),
     console, configurationState:{id:'selected'},pendingContainerInstancesLoad:null,containerInstancesLoadSequence:0,
     containerInstancesStateScope:null,previousInstanceStates:new Map([['member','UPDATING']]),containerInstancesCount:0,
     getConfiguration:()=>config,document:{getElementById:()=>content},buildQueryString:()=>'',

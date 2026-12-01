@@ -341,11 +341,13 @@ function applySharedConfiguration(saved) {
     configurationResources[saved.name] = saved.projectResources || { ports: [], volumes: [], fileStorages: [] };
     localStorage.setItem(ACTIVE_CONFIGURATION_STORAGE_KEY, saved.id);
     renderAutoscalingCard();
+    if (typeof renderApiGatewayCard === 'function') renderApiGatewayCard();
     loadPortsAndVolumesForCIName(saved.name, false);
     renderSavedConfigurationSelect();
 }
 
 function isConfigurationModalActive() {
+    if (document.getElementById('apiGatewayModal')?.classList.contains('show')) return true;
     if (document.getElementById('autoscalingSettingsModal')?.classList.contains('show')) return true;
     return configModalTransitioning || document.getElementById('configModal')?.classList.contains('show');
 }
@@ -677,6 +679,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 
 async function loadPageContent() {
     renderAutoscalingCard();
+    if (typeof renderApiGatewayCard === 'function') renderApiGatewayCard();
     const config = getConfiguration();
     
     // Display CI name
@@ -1673,6 +1676,7 @@ async function generatePoliciesDynamicGroupAndPolicies(compartmentId, ruleElemen
         
         // Generate policies
         const policies = [
+            `Allow dynamic-group ${dynamicGroupNameForPolicies} to manage api-gateway-family in compartment ${compartmentName}`,
             `Allow dynamic-group ${dynamicGroupNameForPolicies} to manage object-family in compartment ${compartmentName}`,
             `Allow dynamic-group ${dynamicGroupNameForPolicies} to use log-content in compartment ${compartmentName}`,
             `Allow dynamic-group ${dynamicGroupNameForPolicies} to manage secret-family in compartment ${compartmentName}`,
@@ -2182,25 +2186,11 @@ function escapeRegExp(value) {
 }
 
 function containerInstanceMatchesProjectName(instance, projectName) {
-    const configuredName = (projectName || '').trim();
-    if (!configuredName) return false;
-
-    const displayName = (instance.displayName || '').trim();
-    if (!displayName) return false;
-
-    const namePattern = new RegExp(`^${escapeRegExp(configuredName)}(?:$|\\s*\\d+$|[-_].+)`, 'i');
-    return namePattern.test(displayName);
+    return ProjectInstances.matchesName(instance, projectName);
 }
 
 function filterContainerInstancesForProject(instances, projectName) {
-    const named = instances.filter(instance => containerInstanceMatchesProjectName(instance, projectName));
-    // A replica's name need not match the master's project-name pattern. Its
-    // immutable group tag links it to the selected project's master (also retired/deleted).
-    const groups = new Set(named.filter(instance => ['master', 'retired'].includes(instance.freeformTags?.ciComposeRole))
-        .map(instance => instance.freeformTags?.ciComposeGroup).filter(Boolean));
-    return instances.filter(instance => instance.freeformTags?.ciComposeRole === 'child'
-        ? groups.has(instance.freeformTags?.ciComposeGroup)
-        : containerInstanceMatchesProjectName(instance, projectName));
+    return ProjectInstances.filter(instances, projectName);
 }
 
 function isDeletedContainerInstance(instance) {
@@ -2229,6 +2219,7 @@ function getContainerInstancesStateScope(config) {
 
 // Load and display container instances
 async function loadContainerInstances(showSpinner = false, configOverride = null) {
+    if (typeof apiGatewaySettings === 'function' && apiGatewaySettings()) void refreshApiGatewayStatus();
     const config = configOverride || getConfiguration();
     const scope = JSON.stringify({ configId: configurationState.id, state: getContainerInstancesStateScope(config) });
     // List/detail hydration may take longer than the polling interval. Join it
@@ -2631,7 +2622,7 @@ async function refreshContainerInstanceModal(instanceId, canRender = () => curre
     const detailsDiv = document.getElementById('containerInstanceDetails');
     
     try {
-        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`));
+        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`, { configId: configurationState.id }));
         const data = await response.json();
         if (!canRender()) return;
         
@@ -4551,6 +4542,7 @@ async function saveCIChanges(instanceId) {
             payload.vnics = buildVnicsWithFileStorageSubnets(subnetId, fileStorages);
         }
 
+        if (!editingMaster) payload.replacesInstanceId = instanceId;
         if (editingMaster) {
             payload.redeployMasterId = instanceId;
             payload.rollingUpdate = true;
@@ -4616,6 +4608,7 @@ async function saveCIChanges(instanceId) {
         
         // Confirm with user that delete/create will happen (only after validation passes)
         const autoscalingConfirmation = editAutoscaling ? ` Adds the controller and creates a ${editAutoscaling.loadBalancer.type.toUpperCase()}. ${editAutoscaling.scaleOutEnabled ? 'Automatic scale-out will be enabled.' : 'Only load balancing will be enabled.'} Set permissions in Policies Setup.` : '';
+        const gatewayConfirmation = configurationResources[config.projectName]?.apiGateway ? '\nAPI Gateway routes will be applied to this deployment. Stop suspends routes; Delete removes its gateway.\n' : '';
         const boundsConfirmation = payload.autoscalingBounds ? `\nInstances: ${payload.autoscalingBounds.scaleOutEnabled ? `${payload.autoscalingBounds.minReplicas}–${payload.autoscalingBounds.maxReplicas}` : payload.autoscalingBounds.minReplicas} (including master). Auto-scale: ${payload.autoscalingBounds.scaleOutEnabled ? 'ON' : 'OFF'}. Drain: ${payload.autoscalingBounds.drainSeconds}s.\n` : '';
         const confirmation = payload.removeAutoscaling
             ? 'Create a standalone replacement? Once healthy, delete the old master, all replicas and the LB/NLB. External storage stays; ephemeral data is lost. Continue?'
@@ -4626,14 +4619,14 @@ async function saveCIChanges(instanceId) {
         if (currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) return;
         const approved = editAutoscaling
             ? await confirmAutoscalingEnablement(payload, editAutoscaling)
-            : confirm(editingMaster ? confirmation.replace('Continue?', `${boundsConfirmation}Continue?`) : confirmation);
+            : confirm(editingMaster ? confirmation.replace('Continue?', `${boundsConfirmation}${gatewayConfirmation}Continue?`) : confirmation.replace('Continue?', `${gatewayConfirmation}Continue?`));
         if (!approved || currentEditingInstance?.id !== instanceId || configurationState.id !== reviewConfigId) {
             return;
         }
 
         // Keep the original instance if replacement creation fails.
         showNotification(editingMaster ? 'Stopping and replacing master...' : 'Creating new container instance...', 'info');
-        const createResponse = await fetch(buildOCIUrl('/api/oci/container-instances', editingMaster || editAutoscaling ? { configId: configurationState.id } : {}), {
+        const createResponse = await fetch(buildOCIUrl('/api/oci/container-instances', { configId: configurationState.id }), {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
@@ -4655,7 +4648,8 @@ async function saveCIChanges(instanceId) {
             (createData.warnings || []).forEach(warning => showNotification(warning, 'warning', 10000));
             showNotification('Replacement created. Deleting old container instance...', 'info');
             try {
-                const deleteResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`), { method: 'DELETE' });
+                if (createData.gatewayOperation) await waitForApiGatewayOperation(createData.gatewayOperation.id, reviewConfigId);
+                const deleteResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`, { configId: reviewConfigId }), { method: 'DELETE' });
                 const deleteData = await deleteResponse.json();
                 if (!deleteResponse.ok || !deleteData.success) throw new Error(deleteData.error || 'Deletion failed');
             } catch (error) {
@@ -4960,7 +4954,7 @@ async function restartContainerInstance(instanceId) {
     }
     try {
         // First, check the actual instance state
-        const instanceResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`));
+        const instanceResponse = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`, { configId: configurationState.id }));
         const instanceData = await instanceResponse.json();
         
         let isDeleted = false;
@@ -5255,7 +5249,7 @@ async function restartContainerInstance(instanceId) {
                 }
                 
                 // Create the container instance
-                const response = await fetch(buildOCIUrl('/api/oci/container-instances'), {
+                const response = await fetch(buildOCIUrl('/api/oci/container-instances', { configId: configurationState.id }), {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
@@ -5296,7 +5290,7 @@ async function restartContainerInstance(instanceId) {
     try {
         showNotification('Restarting container instance...', 'info');
         
-        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}/restart`), {
+        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}/restart`, { configId: configurationState.id }), {
             method: 'POST'
         });
         
@@ -5344,7 +5338,7 @@ async function stopContainerInstance(instanceId) {
     try {
         showNotification('Stopping container instance...', 'info');
         
-        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}/stop`), {
+        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}/stop`, { configId: configurationState.id }), {
             method: 'POST'
         });
         
@@ -5697,7 +5691,7 @@ async function deleteContainerInstance(instanceId) {
     try {
         showNotification('Deleting container instance...', 'info');
         
-        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`), {
+        const response = await fetch(buildOCIUrl(`/api/oci/container-instances/${instanceId}`, { configId: configurationState.id }), {
             method: 'DELETE'
         });
         
@@ -5813,6 +5807,7 @@ async function showCreateContainerInstanceModal() {
     document.getElementById('createContainerInstanceForm').reset();
     reviewedAutoscaling = configurationResources[getConfiguration().projectName]?.autoscaling || null;
     renderCreateAutoscalingSummary();
+    if (typeof renderCreateApiGatewaySummary === 'function') renderCreateApiGatewaySummary();
     
     // Load ports and volumes for the current CI name (projectName) from localStorage
     const config = getConfiguration();
@@ -9187,7 +9182,7 @@ async function confirmCreateContainerInstance() {
             });
         }
         
-        const response = await fetch(buildOCIUrl('/api/oci/container-instances', reviewedAutoscaling ? { configId: configurationState.id } : {}), {
+        const response = await fetch(buildOCIUrl('/api/oci/container-instances', { configId: configurationState.id }), {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'

@@ -50,7 +50,7 @@ function normalizeSettings(input, context = {}) {
     controllerLogEnabled: input.controllerLogEnabled === true,
     region: required(context.region || input.region, 'region', /^[a-z0-9-]+$/),
     compartmentId: required(context.compartmentId || input.compartmentId, 'compartmentId'),
-    controllerImage: required(input.controllerImage || 'mikarinneoracle/ci-sidecar-autoscaler:0.1.1', 'controllerImage'),
+    controllerImage: required(input.controllerImage || 'mikarinneoracle/ci-sidecar-autoscaler:2.0.2', 'controllerImage'),
     maxReplicas: integer(input.maxReplicas, 4, 1, 100, 'maxReplicas'),
     minReplicas: integer(input.minReplicas, 1, 1, 100, 'minReplicas'),
     cooldownSeconds: integer(input.cooldownSeconds, 300, 30, 86400, 'cooldownSeconds'),

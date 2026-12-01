@@ -2,7 +2,7 @@
     {
         "id": "1",
         "name": "OsReader",
-        "image": "mikarinneoracle/ci-sidecar-os:0.1.1",
+        "image": "mikarinneoracle/ci-sidecar-os:2.0.2",
         "port": "",
         "volumes": [
             {
@@ -31,7 +31,7 @@
     {
         "id": "2",
         "name": "VaultReader",
-        "image": "mikarinneoracle/ci-sidecar-vault:0.1.1",
+        "image": "mikarinneoracle/ci-sidecar-vault:2.0.2",
         "port": "",
         "volumes": [
             {
@@ -56,7 +56,7 @@
     {
         "id": "3",
         "name": "LogWriter",
-        "image": "mikarinneoracle/ci-sidecar-log:0.1.1",
+        "image": "mikarinneoracle/ci-sidecar-log:2.0.2",
         "port": "",
         "volumes": [
             {
@@ -85,7 +85,7 @@
     {
         "id": "7",
         "name": "AdbWallet",
-        "image": "mikarinneoracle/ci-sidecar-adbwallet:0.1.1",
+        "image": "mikarinneoracle/ci-sidecar-adbwallet:2.0.2",
         "port": "",
         "volumes": [
             {
@@ -118,7 +118,7 @@
     {
         "id": "4",
         "name": "OsReader",
-        "image": "mikarinneoracle/ci-sidecar-os:0.1.1-arm",
+        "image": "mikarinneoracle/ci-sidecar-os:2.0.2",
         "port": "",
         "volumes": [
             {
@@ -147,7 +147,7 @@
     {
         "id": "5",
         "name": "VaultReader",
-        "image": "mikarinneoracle/ci-sidecar-vault:0.1.1-arm",
+        "image": "mikarinneoracle/ci-sidecar-vault:2.0.2",
         "port": "",
         "volumes": [
             {
@@ -172,7 +172,7 @@
     {
         "id": "6",
         "name": "LogWriter",
-        "image": "mikarinneoracle/ci-sidecar-log:0.1.1-arm",
+        "image": "mikarinneoracle/ci-sidecar-log:2.0.2",
         "port": "",
         "volumes": [
             {
@@ -201,7 +201,7 @@
     {
         "id": "8",
         "name": "AdbWallet",
-        "image": "mikarinneoracle/ci-sidecar-adbwallet:0.1.1-arm",
+        "image": "mikarinneoracle/ci-sidecar-adbwallet:2.0.2",
         "port": "",
         "volumes": [
             {

@@ -100,6 +100,15 @@
                             <div class="card-footer bg-light"><small class="text-muted">Automate LB/NLB setup with or without replica scaling. Controller runs in the master only.</small></div>
                         </div>
 
+                        <div class="card shadow mb-4 resource-card" id="apiGatewayCard">
+                            <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
+                                <h3 class="mb-0 fs-5"><i class="bi bi-signpost-split"></i> OCI API Gateway</h3>
+                                <div class="d-flex gap-1"><button id="apiGatewayEditButton" class="btn btn-dark btn-sm" onclick="showApiGatewaySettings()">+ Add</button><button class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize API Gateway" onclick="toggleResourceCard('apiGatewayCard')"><i class="bi bi-dash-lg"></i></button></div>
+                            </div>
+                            <div class="card-body" id="apiGatewayCardContent" aria-live="polite">Not configured</div>
+                            <div class="card-footer bg-light"><small class="text-muted">Settings apply with CI Create or Edit → Save, like load balancing.</small></div>
+                        </div>
+
                         <!-- Ports Card -->
                         <div class="card shadow mb-4 resource-card" id="portsCard">
                             <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
@@ -207,7 +216,7 @@
                                                 <fieldset id="autoscalingFields" disabled hidden>
                                                     <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="asScaleOut" onchange="confirmAutomaticScaleOut()"><label class="form-check-label" for="asScaleOut">Enable automatic scale-out</label></div>
                                                     <div class="row g-3">
-                                                        <div class="col-md-6"><label for="asImage" class="form-label">Controller image (built for the selected architecture)</label><input id="asImage" type="text" class="form-control" value="mikarinneoracle/ci-sidecar-autoscaler:0.1.1" required></div>
+                                                        <div class="col-md-6"><label for="asImage" class="form-label">Controller image (built for the selected architecture)</label><input id="asImage" type="text" class="form-control" value="mikarinneoracle/ci-sidecar-autoscaler:2.0.2" required></div>
                                                         <div class="col-md-6"><label for="asType" class="form-label">Load balancer type</label><select id="asType" class="form-select" onchange="toggleAutoscalingForm()"><option value="lb">OCI Load Balancer</option><option value="nlb">OCI Network Load Balancer</option></select></div>
                                                         <div class="col-12" id="asNew"><div class="row g-3">
                                                         <div class="col-md-6"><label for="asLbName" class="form-label">Load balancer name</label><input id="asLbName" type="text" class="form-control" value="" required></div>
@@ -367,6 +376,7 @@
                                             </div>
                                             
                                             <div class="alert alert-light border mb-4" id="createAutoscalingSummary" hidden></div>
+                                            <div class="alert alert-light border mb-4" id="createApiGatewaySummary" hidden></div>
 
                                             <!-- Containers -->
                                             <div class="mb-4">
@@ -1022,15 +1032,15 @@
                                                 <h6 class="mt-4 mb-3">Step 2: Select Base Image</h6>
                                                 <p class="small text-muted mb-2">Edit <code>Dockerfile.oci_cli</code> and uncomment/select the base image you want to use:</p>
                                                 <pre class="bg-light p-3 rounded small mb-3"><code># Select the base image for the sidecar
-FROM mikarinneoracle/ci-sidecar-os:0.1.1
-#FROM mikarinneoracle/ci-sidecar-log:0.1.1
-#FROM mikarinneoracle/ci-sidecar-vault:0.1.1
-#FROM mikarinneoracle/ci-sidecar-adbwallet:0.1.1
+FROM mikarinneoracle/ci-sidecar-os:2.0.2
+#FROM mikarinneoracle/ci-sidecar-log:2.0.2
+#FROM mikarinneoracle/ci-sidecar-vault:2.0.2
+#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.2
 # For ARM64 architecture, use:
-#FROM mikarinneoracle/ci-sidecar-os:0.1.1-arm
-#FROM mikarinneoracle/ci-sidecar-log:0.1.1-arm
-#FROM mikarinneoracle/ci-sidecar-vault:0.1.1-arm
-#FROM mikarinneoracle/ci-sidecar-adbwallet:0.1.1-arm</code></pre>
+#FROM mikarinneoracle/ci-sidecar-os:2.0.2
+#FROM mikarinneoracle/ci-sidecar-log:2.0.2
+#FROM mikarinneoracle/ci-sidecar-vault:2.0.2
+#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.2</code></pre>
                                                 
                                                 <h6 class="mt-4 mb-3">Step 3: Adjust Configuration (if needed)</h6>
                                                 <p class="small text-muted mb-2">
@@ -1135,9 +1145,8 @@ FROM mikarinneoracle/ci-sidecar-os:0.1.1
                             It provides an intuitive interface for creating, configuring, and managing container instances with support for 
                             multiple containers, sidecars, volumes, OCI File Storage Service file systems, and networking configurations.
                         </p>
-                        <div class="alert alert-warning mt-3" role="alert">
-                            <strong>Notice:</strong> This software (version 2.0.0-beta.1 — BETA) is currently intended for experimental use and evaluation purposes.
-                            It is not recommended for production environments at this time.
+                        <div class="alert alert-info mt-3" role="status">
+                            <strong>Version 2.0.2</strong> adds OCI API Gateway routing, updated sidecar builds and runtime security fixes.
                         </div>
                     </div>
                     
@@ -1474,12 +1483,36 @@ oci resource-manager job create-apply-job \
         </div>
     </div>
 
+    <div class="modal fade" id="apiGatewayModal" tabindex="-1" aria-labelledby="apiGatewayTitle" aria-hidden="true">
+      <div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
+        <div class="modal-header"><h5 class="modal-title" id="apiGatewayTitle">OCI API Gateway</h5><button class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+        <div class="modal-body"><form id="apiGatewayForm">
+          <div class="row g-3 mb-3">
+            <div class="col-md-4"><label for="agName" class="form-label">Gateway name</label><input id="agName" class="form-control" required></div>
+            <div class="col-md-4"><label for="agSubnet" class="form-label">Subnet</label><select id="agSubnet" class="form-select" required></select></div>
+            <div class="col-md-2"><label for="agVisibility" class="form-label">Visibility</label><select id="agVisibility" class="form-select"><option>PUBLIC</option><option>PRIVATE</option></select></div>
+            <div class="col-md-2"><label for="agPrefix" class="form-label">Path prefix</label><input id="agPrefix" class="form-control" value="/" required></div>
+          </div>
+          <p class="small text-muted">Choose a configured port for this deployment, or use an existing matching container as its template. Create and Edit → Save resolve routes against the new deployment. Open HTTPS ingress (443) to the gateway and allow gateway subnet traffic to the backend ports. Routes use HTTP to the backend and preserve the route path. This editor creates routes without gateway authentication.</p>
+          <div id="agRoutes"></div>
+          <button type="button" class="btn btn-outline-primary btn-sm mb-3" onclick="addApiGatewayRoute()">+ Add route</button>
+          <details><summary>Route JSON</summary><label class="form-label mt-2" for="agJson">Import routes (select a backend to replace placeholders)</label><textarea id="agJson" class="form-control font-monospace" rows="8"></textarea><button type="button" class="btn btn-outline-secondary btn-sm mt-2" onclick="importApiGatewayRoutes()">Import JSON</button></details>
+          <button type="button" class="btn btn-outline-secondary btn-sm mt-3" onclick="previewApiGateway()">Preview OCI JSON</button>
+          <pre id="agPreview" class="bg-light p-2 mt-2 small" hidden></pre>
+          <div class="alert alert-info mt-3 small">Policies Setup includes API Gateway management alongside the existing network and Container Instance permissions. The selected CLI profile also needs these permissions. For HTTP backends, network access controls reachability.</div>
+        </form></div>
+        <div class="modal-footer"><button class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button><button id="agSave" class="btn btn-primary" onclick="saveApiGatewaySettings()">Save settings</button></div>
+      </div></div>
+    </div>
+
     <!-- Bootstrap JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <!-- Custom JS -->
+    <script src="js/project-instances.js"></script>
     <script src="js/container-port-tags.js"></script>
     <script src="js/autoscaling-names.js"></script>
     <script src="js/autoscaling.js"></script>
+    <script src="js/api-gateway.js"></script>
     <script src="js/main.js"></script>
 </body>
 </html>

@@ -34,7 +34,7 @@ Lisää normaali sovelluskontti ja valitse sille konfiguraation portti 8080.
 | Maksimimäärä master mukaan lukien | `3` |
 | Cooldown | `60` sekuntia |
 
-Controllerin image: `mikarinneoracle/ci-sidecar-autoscaler:0.1.1` (Docker Hub, amd64 ja arm64).
+Controllerin image: `mikarinneoracle/ci-sidecar-autoscaler:2.0.2` (Docker Hub, amd64 ja arm64).
 OCIR-kuvan on oltava kaikkien replikoiden vedettävissä. Nykyinen controller
 ei pysty rekonstruoimaan maskattuja `imagePullSecrets`-salaisuuksia; yksinkertaisin
 testiasetus on erikseen julkiseksi hyväksytty testirepositorio.

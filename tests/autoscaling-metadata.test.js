@@ -5,7 +5,6 @@ const { TagState } = require('../server/autoscaling/state');
 const { Controller } = require('../server/autoscaling/controller');
 const { OciAdapter } = require('../server/autoscaling/oci');
 const { GROUP_TAG, ROLE_TAG, CONTROL_TAG, PENDING_TAG } = require('../server/autoscaling/model');
-const common = require('oci-common');
 
 function fixture() {
   let time = 1000000; let etag = 1; let updatingUntil = 0; let completionPending = false;
@@ -68,7 +67,9 @@ test('409 and 429 conditional writes are not blindly retried by the SDK', async 
     adapter.ci = { updateContainerInstance: async input => { request = input; calls++; throw Object.assign(new Error('simulated'), { statusCode: code }); } };
     await assert.rejects(adapter.updateTags('master', {}, 'etag'), error => error.statusCode === code);
     assert.equal(calls, 1);
-    assert.equal(request.retryConfiguration, common.NoRetryConfigurationDetails);
+    // Verify retry behavior even when the standalone controller has its own SDK install.
+    assert.equal(request.retryConfiguration.terminationStrategy.shouldTerminate({ attemptCount: 0 }), true);
+    assert.equal(request.retryConfiguration.backupBinaryBody, false);
   }
 });
 
