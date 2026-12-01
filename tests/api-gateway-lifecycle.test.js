@@ -42,7 +42,11 @@ test('CI create provisions gateway and routes in one operation; edit preserves g
   assert.equal(record.status, 'complete'); assert.equal(f.gateways.size, 1); assert.equal(f.deployments.size, 1);
   assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.2:8080/${request.path[path]}');
   const replacement = f.instance('ci-two');
+  replacement.vnics = [{ vnicId: 'replacement-vnic' }];
+  f.manager.createContext = () => ({ ...f.options.createContext(), network: { getVnic: async ({ vnicId }) => ({ vnic: { privateIp: vnicId === 'replacement-vnic' ? '10.0.0.3' : '10.0.0.2' } }) } });
   const edited = f.enqueue({ instance: replacement, replacesInstanceId: 'ci-one' }); await f.manager.wait(edited);
+  assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.3:8080/${request.path[path]}');
+  assert.equal(f.calls.filter(c => c[0] === 'updateDeployment').length, 1);
   assert.equal(edited.id, record.id); assert.equal(edited.instanceId, 'ci-two'); assert.equal(f.gateways.size, 1);
   assert.equal(f.manager.find('selected', 'ci-one'), undefined, 'deleting replaced original must not delete the replacement gateway');
 });
@@ -60,11 +64,15 @@ test('Stop publishes 503, Restart restores HTTP, Delete retains gateway/deployme
   assert.equal(f.manager.find('selected', 'ci-one'), undefined);
   assert.equal(f.calls.some(c => c[0].startsWith('delete')), false);
 });
-test('group replacement reuses gateway and routes through stable LB endpoint', async t => {
+test('group routes use LB only when explicitly selected, alongside independent direct routes', async t => {
   const f = fixture(t); f.options.createContext = () => ({ gateway: f.client, ci: { getContainerInstance: async () => ({ containerInstance: f.instances.get('master') }), getContainer: async () => ({ container: { displayName: 'app' } }) }, network: { getVnic: async () => ({ vnic: { privateIp: '10.0.0.9' } }) }, loadBalancerUrl: async () => 'http://10.0.0.100:80' });
   const manager = new DeploymentGateways(f.options), master = f.instance('master','group');
-  const record = manager.enqueue({ configuration: f.configuration, instance: master, settings: validateTemplate(settings(), { containers: [{ displayName: 'app' }], freeformTags: { app: '8080' } }), groupSettings: { groupId: 'group' } }); await manager.wait(record);
+  const template = settings();
+  template.routes.push({ ...structuredClone(template.routes[0]), path: '/direct' });
+  template.routes[0].backend = { type: 'HTTP_BACKEND', instanceId: 'DEPLOYMENT_LB', readTimeoutInSeconds: 30 };
+  const record = manager.enqueue({ configuration: f.configuration, instance: master, settings: validateTemplate(template, { containers: [{ displayName: 'app' }], freeformTags: { app: '8080' } }, { loadBalancer: {} }), groupSettings: { groupId: 'group' } }); await manager.wait(record);
   assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.100:80/${request.path[path]}');
+  assert.equal([...f.deployments.values()][0].specification.routes[1].backend.url, 'http://10.0.0.9:8080/direct');
   assert.equal(manager.find('selected','replacement-master','group').id, record.id);
 });
 test('pending operations survive server restart and duplicate submits cannot race resource creation', async t => {
@@ -168,4 +176,45 @@ test('multiple Gateway operations retain the original on any failed cutover', as
   await assert.rejects(f.manager.wait(f.enqueue({ settings: templates })), /path prefix/);
   assert.equal(f.manager.matching('selected', 'ci-one').filter(r => r.status === 'failed').length, 1);
   assert.equal(f.errors.length, 1); assert.match(f.errors[0][1].error, /path prefix/); assert.equal(f.errors[0][1].configId, 'selected');
+});
+
+test('direct routes with LB configured never read or wait for the balancer', async t => {
+  const f = fixture(t);
+  f.manager.createContext = () => ({ ...f.options.createContext(), loadBalancerUrl: async () => { throw new Error('LB must not be used'); } });
+  await f.manager.wait(f.enqueue({ groupSettings: { loadBalancer: { backendPort: 9090 } } }));
+  assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.2:8080/${request.path[path]}');
+});
+test('LB routes require configured load balancing and do not require a CI port', () => {
+  const template = settings(); template.routes[0].backend = { type: 'HTTP_BACKEND', instanceId: 'DEPLOYMENT_LB' };
+  assert.throws(() => validateTemplate(template, {}), /Configure deployment load balancing/);
+  assert.equal(validateTemplate(template, {}, { loadBalancer: {} }).routes[0].backend.instanceId, 'DEPLOYMENT_LB');
+});
+test('explicit unrelated CI stays selected; selected original follows replacement', async t => {
+  const f = fixture(t), externalId = 'ocid1.computecontainerinstance.oc1.external';
+  f.instance(externalId);
+  const template = settings(); template.routes[0].backend.instanceId = externalId;
+  assert.equal(validateTemplate(template, {}).routes[0].backend.instanceId, externalId);
+  await f.manager.wait(f.enqueue({ settings: template }));
+  const replacement = f.instance('ci-two');
+  await f.manager.wait(f.enqueue({ instance: replacement, replacesInstanceId: 'ci-one', settings: template }));
+  assert.equal(f.manager.find('selected', 'ci-two').settings.routes[0].backend.instanceId, externalId);
+  const own = settings(); own.routes[0].backend.instanceId = 'ocid1.computecontainerinstance.oc1.original';
+  assert.equal(validateTemplate(own, { containers: [{ displayName: 'app' }], freeformTags: { app: '8080' } }, { replacesInstanceId: own.routes[0].backend.instanceId }).routes[0].backend.instanceId, 'CURRENT_DEPLOYMENT');
+});
+
+test('a saved explicit original target follows successive replacements and checkpoint reloads', async t => {
+  const f = fixture(t), originalId = 'ocid1.computecontainerinstance.oc1.original';
+  const original = f.instance(originalId), template = settings();
+  template.routes[0].backend.instanceId = originalId;
+  await f.manager.wait(f.enqueue({ instance: original, settings: template }));
+  const replacement = f.instance('ci-two'); replacement.vnics = [{ vnicId: 'vnic-two' }];
+  f.options.createContext = () => ({ gateway: f.client, ci: { getContainerInstance: async ({ containerInstanceId }) => ({ containerInstance: f.instances.get(containerInstanceId) }), getContainer: async () => ({ container: { displayName: 'app' } }) }, network: { getVnic: async ({ vnicId }) => ({ vnic: { privateIp: vnicId === 'vnic-two' ? '10.0.0.3' : '10.0.0.4' } }) } });
+  const manager = new DeploymentGateways(f.options);
+  await manager.wait(manager.enqueue({ configuration: f.configuration, instance: replacement, replacesInstanceId: originalId, settings: template }));
+  f.instances.delete(originalId);
+  assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.3:8080/${request.path[path]}');
+  const restored = new DeploymentGateways(f.options), third = f.instance('ci-three');
+  await restored.wait(restored.enqueue({ configuration: f.configuration, instance: third, replacesInstanceId: replacement.id, settings: template }));
+  assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.4:8080/${request.path[path]}');
+  assert.equal(f.gateways.size, 1);
 });

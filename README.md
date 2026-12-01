@@ -49,12 +49,15 @@ use **CI Create** or **Edit → Save** to create/update the gateway and routes.
 The card and Create summary explain this apply step.
 
 Select **This deployment / configured port** to configure a gateway before a CI
-exists, or select an active matching container as its template. Existing backend
-choices use the CI table's configuration-name/group filter. Create/Edit validates
-the actual deployment ports and resolves HTTP URLs against the new CI. When LB
-is enabled, routes use its backend port and stable listener so scale-out and
-rolling replacements retain a serving target. JSON import/preview supports
-`HTTP_BACKEND`; no Functions ID is used.
+exists and follow its new private IP on Edit → Save. An active matching container
+can be selected as a fixed target; if that CI itself is replaced, its routes
+follow the replacement. Existing backend choices use the CI table's
+configuration-name/group filter. **This deployment / load balancer listener** is
+an additional choice when LB/NLB is configured. Each route keeps its own target:
+enabling LB does not change direct CI routes or require the LB backend port.
+Only routes selecting the LB listener wait for it and use its stable endpoint.
+JSON import/preview supports `HTTP_BACKEND`; use `instanceId: "DEPLOYMENT_LB"`
+for the deployment listener (no CI port is required). No Functions ID is used.
 
 Each deployment/group owns its own gateway and API deployment. Standalone Edit
 preserves the Gateway endpoint and deletes the original CI once the replacement

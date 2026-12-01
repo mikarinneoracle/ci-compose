@@ -10,7 +10,8 @@ Load the selected configuration/revision and preserve all other resources.
 GET `/api/api-gateway/options?configId=...` returns subnets, configured
 `deploymentPorts`, and ACTIVE CI backend examples matching the same name/group
 rules as the CI table. Use a configured port for `CURRENT_DEPLOYMENT`, or choose
-an existing matching container as a template. Do not select another project's CI.
+an existing matching container as a fixed target. `deploymentLoadBalancer: true`
+adds the optional `DEPLOYMENT_LB` listener target. Do not select another project's CI.
 
 ```json
 {
@@ -31,12 +32,13 @@ an existing matching container as a template. Do not select another project's CI
 }
 ```
 
-An existing container template may include `instanceId`, `containerName` and its
-configured `port`. These are selection metadata; Create/Edit rebinds them to the
-new CI's corresponding container. Do not use Functions fields. The route must
-match an exposed port/container in the actual CI create payload. With LB enabled,
-all routes must target its configured backend port so the stable LB listener can
-serve the group through rolling updates and scale-out.
+An existing container selection includes `instanceId`, `containerName` and its
+configured `port`. `CURRENT_DEPLOYMENT` follows the new CI on Edit → Save; a
+selected original CI also follows its replacement. Other explicit CIs remain
+fixed. For the optional owned LB/NLB listener use `instanceId: "DEPLOYMENT_LB"`
+with `type: "HTTP_BACKEND"` and timeout, without a CI port. This requires LB
+configuration. Only these routes use the LB; direct routes remain independent
+of the LB backend port. Do not use Functions fields.
 
 POST `/api/api-gateway/preview?configId=...` with `{ "settings": settings }`.
 Before a CI exists, the preview shows a private-IP placeholder. Actual deployment
@@ -65,7 +67,7 @@ IAM; shared management permissions can be reviewed in UI Policies Setup.
   `GET /api/replacements?configId=...` when asked for status. A failed/inactive
   replacement CI retains the original; do not blindly create another replacement.
 - **Managed master Edit → Save:** use the normal rolling job. Gateway changes
-  finish within the same operation. The owned LB provides a stable route target.
+  finish within the same operation. Routes selecting the owned LB use its stable listener; direct routes follow the replacement CI.
 - **Stop:** use standalone scoped Stop or the confirmed whole-group job. Gateway
   remains allocated with stock 503 responses. LB backends are drained. OCI
   Gateway/LB resources have no equivalent CI power-off; retained resources can

@@ -1810,12 +1810,16 @@ app.post('/api/oci/container-instances', async (req, res) => {
 
     if (gatewayConfiguration?.projectResources?.apiGateway) {
       if (!require('./public/js/project-instances').matchesName(containerInstanceDetails, gatewayConfiguration.config.projectName)) throw new Error('API Gateway deployment must match the selected configuration name');
-      gatewaySettings = validateGatewayTemplate(gatewayConfiguration.projectResources.apiGateway, containerInstanceDetails);
+      const replacesInstanceId = req.body.replacesInstanceId || req.body.redeployMasterId;
+      const previousGateways = gatewayLifecycle.matching(gatewayConfiguration.id, replacesInstanceId || '', redeployContext?.settings.groupId);
+      gatewaySettings = validateGatewayTemplate(gatewayConfiguration.projectResources.apiGateway, containerInstanceDetails, {
+        replacesInstanceId, replacedInstanceIds: previousGateways.flatMap(r => r.replacedInstanceIds || []),
+        loadBalancer: req.body.removeAutoscaling === true ? null : (req.body.autoscaling?.enabled ? req.body.autoscaling.loadBalancer : redeployContext?.settings.loadBalancer)
+      });
       const available = await require('./server/utils/subnet-cli').listSubnets({ ...gatewayConfiguration.config, compartmentId });
       for (const template of [].concat(gatewaySettings)) {
         const subnet = available.find(s => s.id === template.subnetId);
         if (!subnet || template.endpointType === 'PUBLIC' && subnet.prohibitPublicIpOnVnic !== false) throw new Error('Select an available API Gateway subnet; public gateways require a public subnet');
-        if (req.body.autoscaling?.enabled && template.routes.some(r => r.backend.port !== req.body.autoscaling.loadBalancer.backendPort)) throw new Error('API Gateway routes must use the LB backend port when load balancing is enabled');
       }
     }
     let redeployPlan;

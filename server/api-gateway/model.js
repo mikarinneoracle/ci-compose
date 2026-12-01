@@ -28,11 +28,11 @@ function normalizeSettings(input) {
     seen.set(path.replace(/\{[^}]+\}/g, '{}'), [...previous, ...methods]);
     if (route.backend?.type !== TYPE) throw new Error(`Backend type must be ${TYPE}`);
     const instanceId = route.backend.instanceId || 'CURRENT_DEPLOYMENT';
-    if (instanceId !== 'CURRENT_DEPLOYMENT' && !/^ocid1\.computecontainerinstance\.[a-zA-Z0-9._-]+$/.test(instanceId)) throw new Error('Select a valid backend Container Instance OCID');
+    if (!['CURRENT_DEPLOYMENT', 'DEPLOYMENT_LB'].includes(instanceId) && !/^ocid1\.computecontainerinstance\.[a-zA-Z0-9._-]+$/.test(instanceId)) throw new Error('Select a valid backend Container Instance OCID');
     const containerName = String(route.backend.containerName || '').trim();
     const port = route.backend.port === undefined ? undefined : Number(route.backend.port);
     if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Invalid backend port');
-    if (!containerName && port === undefined) throw new Error('Select a backend container or configured deployment port');
+    if (instanceId !== 'DEPLOYMENT_LB' && !containerName && port === undefined) throw new Error('Select a backend container or configured deployment port');
     const readTimeoutInSeconds = Number(route.backend.readTimeoutInSeconds ?? 30);
     if (!Number.isFinite(readTimeoutInSeconds) || readTimeoutInSeconds < 0 || readTimeoutInSeconds > 300) throw new Error('Read timeout must be between 0 and 300 seconds');
     return { path, methods, backend: { type: TYPE, instanceId, ...(containerName ? { containerName } : {}), ...(port !== undefined ? { port } : {}), readTimeoutInSeconds } };
@@ -48,11 +48,16 @@ function normalizeTemplates(input) {
   if (templates.some(t => !t?.id) || new Set(templates.map(t => t.id)).size !== templates.length) throw new Error('Gateway configuration IDs must be present and unique');
   return templates;
 }
-async function resolveSpecification(settings, { ci, network, compartmentId, allowedInstanceIds }) {
+async function resolveSpecification(settings, { ci, network, compartmentId, allowedInstanceIds, loadBalancerUrl }) {
   const instances = new Map();
   const routes = [];
   for (const route of settings.routes) {
     const backend = route.backend;
+    if (backend.instanceId === 'DEPLOYMENT_LB') {
+      if (!loadBalancerUrl) throw new Error('Configure deployment load balancing before selecting its listener');
+      routes.push({ path: route.path, methods: route.methods, backend: { type: TYPE, url: loadBalancerUrl + route.path.replace(/\{([A-Za-z_][A-Za-z0-9_-]*)\*?\}/g, (_, name) => '${request.path[' + name + ']}'), readTimeoutInSeconds: backend.readTimeoutInSeconds } });
+      continue;
+    }
     if (backend.instanceId === 'CURRENT_DEPLOYMENT') {
       const port = backend.port || '<configured-container-port>';
       routes.push({ path: route.path, methods: route.methods, backend: { type: 'HTTP_BACKEND', url: 'http://${deployment.privateIp}:' + port + route.path.replace(/\{([A-Za-z_][A-Za-z0-9_-]*)\*?\}/g, (_, name) => '${request.path[' + name + ']}'), readTimeoutInSeconds: backend.readTimeoutInSeconds } });

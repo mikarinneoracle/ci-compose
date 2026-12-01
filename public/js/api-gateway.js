@@ -68,7 +68,7 @@ async function showApiGatewaySettings(index = null) {
         if (scope !== apiGatewayScope()) return;
         const saved = index === null ? null : apiGatewayTemplates()[index];
         if (index !== null && !saved) throw new Error('Gateway settings changed. Reopen the editor.');
-        apiGatewayEditor = { templateId: saved ? apiGatewayTemplateId(saved) : crypto.randomUUID(), editing: Boolean(saved), scope, configId: configurationState.id, backends: [...(options.deploymentPorts || []).map(p => ({ instanceId: 'CURRENT_DEPLOYMENT', port: Number(p.port), displayName: 'This deployment', containerName: '' })), ...options.backends] };
+        apiGatewayEditor = { templateId: saved ? apiGatewayTemplateId(saved) : crypto.randomUUID(), editing: Boolean(saved), scope, configId: configurationState.id, backends: [...(options.deploymentLoadBalancer ? [{ instanceId: 'DEPLOYMENT_LB', displayName: 'This deployment / load balancer listener' }] : []), ...(options.deploymentPorts || []).map(p => ({ instanceId: 'CURRENT_DEPLOYMENT', port: Number(p.port), displayName: 'This deployment', containerName: '' })), ...options.backends] };
         document.getElementById('apiGatewayForm').reset();
         document.getElementById('agName').value = saved?.displayName || `${getConfiguration().projectName} API`;
         document.getElementById('agVisibility').value = saved?.endpointType || 'PUBLIC';
@@ -87,14 +87,14 @@ async function showApiGatewaySettings(index = null) {
 function addApiGatewayRoute(route = {}) {
     if (!apiGatewayEditor) return;
     const row = document.createElement('div'); row.className = 'border rounded p-3 mb-3 ag-route';
-    row.innerHTML = `<div class="row g-2"><div class="col-md-4"><label class="form-label">Route path<input class="form-control" data-path required placeholder="/{path*}"></label></div><div class="col-md-4"><label class="form-label">Methods (comma separated)<input class="form-control" data-methods required placeholder="GET, POST, OPTIONS"></label></div><div class="col-md-3"><label class="form-label">Read timeout (s)<input class="form-control" data-timeout type="number" min="0" max="300" step="any" required></label></div><div class="col-md-1"><button type="button" class="btn btn-outline-danger btn-sm" data-remove aria-label="Remove route">×</button></div><div class="col-12"><label class="form-label w-100">Backend container / configured port<select data-backend class="form-select" required></select></label></div></div>`;
+    row.innerHTML = `<div class="row g-2"><div class="col-md-4"><label class="form-label">Route path<input class="form-control" data-path required placeholder="/{path*}"></label></div><div class="col-md-4"><label class="form-label">Methods (comma separated)<input class="form-control" data-methods required placeholder="GET, POST, OPTIONS"></label></div><div class="col-md-3"><label class="form-label">Read timeout (s)<input class="form-control" data-timeout type="number" min="0" max="300" step="any" required></label></div><div class="col-md-1"><button type="button" class="btn btn-outline-danger btn-sm" data-remove aria-label="Remove route">×</button></div><div class="col-12"><label class="form-label w-100">Backend target<select data-backend class="form-select" required></select></label></div></div>`;
     row.querySelector('[data-path]').value = route.path || '/{path*}';
     row.querySelector('[data-methods]').value = (route.methods || ['GET','POST','OPTIONS']).join(', ');
     row.querySelector('[data-timeout]').value = route.backend?.readTimeoutInSeconds ?? 30;
     const select = row.querySelector('[data-backend]'); select.add(new Option(apiGatewayEditor.backends.length ? 'Select backend…' : 'No active containers with configured ports', ''));
     apiGatewayEditor.backends.forEach((b, index) => {
-        const option = new Option(`${b.displayName} / ${b.containerName || 'configured port'}:${b.port}`, String(index));
-        option.selected = b.instanceId === route.backend?.instanceId && (b.containerName ? b.containerName === route.backend?.containerName : b.port === route.backend?.port);
+        const option = new Option(b.instanceId === 'DEPLOYMENT_LB' ? b.displayName : `${b.displayName} / ${b.containerName || 'configured port'}:${b.port}`, String(index));
+        option.selected = b.instanceId === route.backend?.instanceId && (b.instanceId === 'DEPLOYMENT_LB' || (b.containerName ? b.containerName === route.backend?.containerName : b.port === route.backend?.port));
         select.add(option);
     });
     row.querySelector('[data-remove]').addEventListener('click', () => row.remove());

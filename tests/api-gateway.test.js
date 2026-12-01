@@ -217,3 +217,41 @@ test('late Gateway link responses cannot leak into a different selected configur
   f.pending[0]({ ok: true, json: async () => ({ deployments: [{ name: 'Old', endpoint: 'https://old.test' }] }) });
   await loading; assert.equal(f.panels.apiGatewayLinks_0.innerHTML, '');
 });
+
+test('LB is an optional backend in the editor and survives form serialization', async () => {
+  const f = uiFixture(), rows = [];
+  const fields = () => Object.fromEntries(['[data-path]', '[data-methods]', '[data-timeout]', '[data-backend]', '[data-remove]'].map(key => [key, { value: '', options: [], addEventListener() {}, add(option) { this.options.push(option); if (option.selected) this.value = option.value; } }]));
+  f.context.Option = function(text, value) { this.text = text; this.value = value; };
+  f.context.bootstrap = { Modal: { getOrCreateInstance: () => ({ show() {} }) } };
+  f.panels.apiGatewayForm = { reset() {}, reportValidity: () => true };
+  for (const id of ['agName', 'agVisibility', 'agPrefix', 'agSubnet', 'agJson']) f.panels[id] = { value: '', replaceChildren() {}, add() {} };
+  f.panels.agRoutes = { replaceChildren() { rows.length = 0; }, appendChild(row) { rows.push(row); } };
+  f.context.document.createElement = () => { const controls = fields(); return { controls, querySelector: key => controls[key] }; };
+  f.context.document.querySelectorAll = () => rows;
+  f.context.configurationResources.App.apiGateway.routes[0].backend = { type: 'HTTP_BACKEND', instanceId: 'DEPLOYMENT_LB', readTimeoutInSeconds: 30 };
+  const loading = f.run('showApiGatewaySettings(0)');
+  f.pending[0]({ ok: true, json: async () => ({ subnets: [], backends: [{ instanceId, containerName: 'web.app', port: 8080, displayName: 'App 1' }], deploymentPorts: [{ port: 9090 }], deploymentLoadBalancer: true }) });
+  await loading;
+  const select = rows[0].controls['[data-backend]'];
+  assert.equal(select.options.length, 4, 'placeholder, optional LB, current CI port, fixed CI');
+  assert.match(select.options.find(o => o.selected).text, /load balancer listener/);
+  let saved = JSON.parse(JSON.stringify(f.run('readApiGatewayForm()')));
+  assert.equal(saved.routes[0].backend.instanceId, 'DEPLOYMENT_LB');
+  assert.equal(saved.routes[0].backend.port, undefined);
+  select.value = '1';
+  saved = JSON.parse(JSON.stringify(f.run('readApiGatewayForm()')));
+  assert.equal(saved.routes[0].backend.instanceId, 'CURRENT_DEPLOYMENT');
+  assert.equal(saved.routes[0].backend.port, 9090);
+});
+test('LB options and preview require saved LB configuration', async () => {
+  const f = fixture(), settings = input();
+  settings.routes[0].backend = { type: 'HTTP_BACKEND', instanceId: 'DEPLOYMENT_LB' };
+  assert.equal((await f.request('/options', {}, 'GET')).data.deploymentLoadBalancer, false);
+  assert.equal((await f.request('/preview', { settings })).statusCode, 400);
+  f.configuration.projectResources.autoscaling = { enabled: true };
+  assert.equal((await f.request('/options', {}, 'GET')).data.deploymentLoadBalancer, true);
+  const preview = await f.request('/preview', { settings });
+  assert.equal(preview.statusCode, 200);
+  assert.equal(preview.data.specification.routes[0].backend.url, 'http://${deployment.loadBalancerListener}/${request.path[path]}');
+  assert.equal(f.calls.length, 0);
+});

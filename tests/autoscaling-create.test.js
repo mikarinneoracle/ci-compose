@@ -330,3 +330,20 @@ test('standalone Edit Save returns 202 and a durable server operation without wa
   assert.equal(second.data.success, false); assert.match(second.data.error, /already running/);
   assert.equal(s.requests.length, 1, 'Repeated Save cannot create another replacement');
 });
+
+test('CI create accepts independent APIGW ports alongside LB and an optional LB route', async () => {
+  const s = server(), payload = s.body();
+  payload.containers.push({ displayName: 'metrics', imageUrl: 'metrics:latest' });
+  payload.freeformTags.metrics = '9090';
+  s.context.scope.configuration.projectResources.apiGateway = {
+    displayName: 'Independent API', subnetId: 'subnet', pathPrefix: '/',
+    routes: [
+      { path: '/metrics', methods: ['GET'], backend: { type: 'HTTP_BACKEND', instanceId: 'CURRENT_DEPLOYMENT', port: 9090 } },
+      { path: '/app', methods: ['GET'], backend: { type: 'HTTP_BACKEND', instanceId: 'DEPLOYMENT_LB' } }
+    ]
+  };
+  const result = await s.call(payload);
+  assert.equal(result.code, 200, JSON.stringify(result.data));
+  assert.equal(s.requests.length, 1);
+  assert.ok(result.data.gatewayOperation);
+});

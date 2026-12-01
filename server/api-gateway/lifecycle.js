@@ -15,13 +15,18 @@ function matches(actual, expected) {
   if (expected && typeof expected === 'object') return actual && Object.entries(expected).every(([key, value]) => matches(actual[key], value));
   return actual === expected;
 }
-function validateTemplate(settings, details) {
-  if (Array.isArray(settings)) return require('./model').normalizeTemplates(settings).map(s => validateTemplate(s, details));
+function validateTemplate(settings, details, { loadBalancer, replacesInstanceId, replacedInstanceIds = [] } = {}) {
+  if (Array.isArray(settings)) return require('./model').normalizeTemplates(settings).map(s => validateTemplate(s, details, { loadBalancer, replacesInstanceId, replacedInstanceIds }));
   settings = normalizeSettings(settings);
   if (!settings) return null;
   const ports = require('../../public/js/container-port-tags');
   for (const route of settings.routes) {
     const backend = route.backend;
+    if (backend.instanceId === 'DEPLOYMENT_LB') {
+      if (!loadBalancer) throw new Error('Configure deployment load balancing before selecting its listener');
+      continue;
+    }
+    if (backend.instanceId !== 'CURRENT_DEPLOYMENT' && backend.instanceId !== replacesInstanceId && !replacedInstanceIds.includes(backend.instanceId)) continue;
     const container = (details.containers || []).find(c => backend.containerName ? c.displayName === backend.containerName : Number(ports.port(details.freeformTags, c.displayName)) === backend.port);
     if (!container || !Number(ports.port(details.freeformTags, container.displayName))) throw new Error('API Gateway routes must select a configured port/container in this deployment');
     backend.containerName = container.displayName;
@@ -80,8 +85,13 @@ class DeploymentGateways {
       throw new Error('An API Gateway operation is pending for this deployment. Wait before editing or changing power state.');
     }
     if (!record) record = { id: randomUUID(), configId: configuration.id, compartmentId: configuration.config.compartmentId, region: configuration.config.region };
-    const desired = settings === undefined ? record.deployedSettings || record.settings : normalizeSettings(settings);
-    record = { ...record, templateId, instanceId: instance.id, groupId: groupId || null, name: instance.displayName,
+    const replacedInstanceIds = [...new Set([...(record.replacedInstanceIds || []), ...(replacesInstanceId ? [replacesInstanceId] : []), ...(record.instanceId && record.instanceId !== instance.id ? [record.instanceId] : [])])];
+    const desired = structuredClone(settings === undefined ? record.deployedSettings || record.settings : normalizeSettings(settings));
+    // A selected original CI follows its replacement; unrelated explicit CIs stay fixed.
+    for (const route of desired?.routes || []) {
+      if (replacedInstanceIds.includes(route.backend.instanceId)) route.backend.instanceId = 'CURRENT_DEPLOYMENT';
+    }
+    record = { ...record, replacedInstanceIds, templateId, instanceId: instance.id, groupId: groupId || null, name: instance.displayName,
       settings: action === 'apply' ? desired : record.deployedSettings || record.settings,
       groupSettings: groupSettings === undefined ? record.groupSettings : groupSettings, action: action === 'apply' && !desired ? 'delete' : action,
       status: 'running', error: null, message: 'Waiting for deployment resources' };
@@ -169,12 +179,19 @@ class DeploymentGateways {
           return i.lifecycleState === 'ACTIVE' ? i : false;
         });
         const settings = structuredClone(record.settings);
-        settings.routes.forEach(r => { r.backend.instanceId = instance.id; });
-        specification = await resolveSpecification(settings, { ci, network, compartmentId: record.compartmentId });
-        if (record.groupSettings && ctx.loadBalancerUrl) {
-          const url = await wait('Waiting for the deployment load balancer', () => ctx.loadBalancerUrl(record.groupSettings));
-          specification.routes.forEach(r => { const backendPath = r.backend.url.slice(r.backend.url.indexOf('/', 7)); r.backend.url = url + backendPath; });
+        settings.routes.forEach(r => { if (r.backend.instanceId === 'CURRENT_DEPLOYMENT') r.backend.instanceId = instance.id; });
+        let loadBalancerUrl;
+        if (settings.routes.some(r => r.backend.instanceId === 'DEPLOYMENT_LB')) {
+          if (!record.groupSettings || !ctx.loadBalancerUrl) throw new Error('Configure deployment load balancing before selecting its listener');
+          loadBalancerUrl = await wait('Waiting for the deployment load balancer', () => ctx.loadBalancerUrl(record.groupSettings));
         }
+        let allowedInstanceIds;
+        if (configuration.config.projectName) {
+          const summaries = await collect(ci, 'listContainerInstances', 'containerInstanceCollection', { compartmentId: record.compartmentId });
+          allowedInstanceIds = new Set(require('../../public/js/project-instances').filter(summaries, configuration.config.projectName).map(i => i.id));
+          allowedInstanceIds.add(instance.id);
+        }
+        specification = await resolveSpecification(settings, { ci, network, compartmentId: record.compartmentId, loadBalancerUrl, allowedInstanceIds });
       }
       const tags = { [CONFIG]: record.configId, [OWNER]: record.id };
       if (!gateway) {

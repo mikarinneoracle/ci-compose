@@ -16,7 +16,8 @@ function registerRoutes(app, { getScope, createClients, listSubnets, lifecycle }
   }
   async function specification(ctx, settings) {
     const allowedInstanceIds = new Set((await backendInstances(ctx)).map(instance => instance.id));
-    return resolveSpecification(settings, { ci: ctx.clients.containerInstancesClient, network: ctx.clients.virtualNetworkClient, compartmentId: ctx.compartmentId, allowedInstanceIds });
+    return resolveSpecification(settings, { ci: ctx.clients.containerInstancesClient, network: ctx.clients.virtualNetworkClient, compartmentId: ctx.compartmentId, allowedInstanceIds,
+      loadBalancerUrl: ctx.configuration.projectResources?.autoscaling?.enabled ? 'http://${deployment.loadBalancerListener}' : undefined });
   }
   const handle = fn => async (req, res) => {
     try { await fn(req, res); } catch (error) { res.status(error.statusCode || 400).json({ success: false, error: error.message }); }
@@ -37,7 +38,7 @@ function registerRoutes(app, { getScope, createClients, listSubnets, lifecycle }
         if (Number.isInteger(port) && port > 0 && port <= 65535) backends.push({ instanceId: instance.id, containerName: container.displayName, port, displayName: instance.displayName });
       }
     }
-    res.json({ success: true, subnets, backends, deploymentPorts: ctx.configuration.projectResources?.ports || [] });
+    res.json({ success: true, subnets, backends, deploymentPorts: ctx.configuration.projectResources?.ports || [], deploymentLoadBalancer: ctx.configuration.projectResources?.autoscaling?.enabled === true });
   }));
   app.post('/api/api-gateway/preview', handle(async (req, res) => {
     const ctx = context(req), settings = normalizeSettings(req.body.settings);
