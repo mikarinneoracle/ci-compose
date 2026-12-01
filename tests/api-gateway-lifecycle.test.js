@@ -218,3 +218,18 @@ test('a saved explicit original target follows successive replacements and check
   assert.equal([...f.deployments.values()][0].specification.routes[0].backend.url, 'http://10.0.0.4:8080/${request.path[path]}');
   assert.equal(f.gateways.size, 1);
 });
+
+test('Gateway creation order survives edits and legacy checkpoints expose their saved timestamp', async t => {
+  const f = fixture(t), record = f.enqueue();
+  const createdAt = record.createdAt;
+  assert.ok(Number.isFinite(Date.parse(createdAt)));
+  await f.manager.wait(record);
+  const edited = f.enqueue(); await f.manager.wait(edited);
+  assert.equal(edited.createdAt, createdAt);
+  const file = path.join(f.options.directory, `${record.id}.json`);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')); delete saved.createdAt;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const legacyTime = new Date('2026-11-30T10:00:00Z'); fs.utimesSync(file, legacyTime, legacyTime);
+  const restored = new DeploymentGateways(f.options);
+  assert.equal(restored.list('selected')[0].createdAt, legacyTime.toISOString());
+});

@@ -255,3 +255,20 @@ test('LB options and preview require saved LB configuration', async () => {
   assert.equal(preview.data.specification.routes[0].backend.url, 'http://${deployment.loadBalancerListener}/${request.path[path]}');
   assert.equal(f.calls.length, 0);
 });
+
+test('Gateway card shows only the newest available endpoint per template regardless of response order', async () => {
+  const f = uiFixture();
+  f.context.configurationResources.App.apiGateway = [{ ...input(), id: 'one' }, { ...input(), id: 'two' }];
+  const loading = f.run('refreshApiGatewayLinks()');
+  f.pending[0]({ ok: true, json: async () => ({ deployments: [
+    { name: 'App 2', templateId: 'one', createdAt: '2026-12-01T10:00:00Z', endpoint: 'https://new.test/api' },
+    { name: 'App 2', templateId: 'one', createdAt: '2026-11-30T10:00:00Z', endpoint: 'https://old.test/api' },
+    { name: 'Other gateway', templateId: 'two', createdAt: '2026-12-01T11:00:00Z', endpoint: 'https://other.test/api' },
+    { name: 'Retained', templateId: 'one', createdAt: '2026-12-01T12:00:00Z', endpoint: 'https://retained.test', action: 'retained' },
+    { name: 'Pending', templateId: 'one', createdAt: '2026-12-01T13:00:00Z' }
+  ] }) });
+  await loading;
+  assert.match(f.panels.apiGatewayLinks_0.innerHTML, /https:\/\/new.test/);
+  assert.doesNotMatch(f.panels.apiGatewayLinks_0.innerHTML, /old.test|other.test|retained.test/);
+  assert.match(f.panels.apiGatewayLinks_1.innerHTML, /https:\/\/other.test/);
+});

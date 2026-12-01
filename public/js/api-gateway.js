@@ -49,13 +49,16 @@ async function refreshApiGatewayLinks() {
         templates.forEach((settings, index) => {
             const slot = document.getElementById(`apiGatewayLinks_${index}`); if (!slot) return;
             slot.replaceChildren();
-            for (const deployment of data.deployments || []) {
+            const deployments = (data.deployments || []).map((deployment, order) => ({ ...deployment, order }))
+                .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0) || b.order - a.order);
+            for (const deployment of deployments) {
                 if ((deployment.templateId || 'default') !== apiGatewayTemplateId(settings) || ['retained', 'deleted'].includes(deployment.action)) continue;
                 const href = apiGatewayDeploymentUrl(deployment); if (!href) continue;
                 const link = document.createElement('a'); link.href = href;
                 link.target = '_blank'; link.rel = 'noopener noreferrer'; link.className = 'd-block';
                 link.textContent = `${deployment.name}: ${href}`;
                 slot.appendChild(link);
+                break;
             }
         });
     } catch (_) { /* Keep links quiet: operation errors belong in the server log. */ }

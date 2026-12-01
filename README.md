@@ -65,7 +65,7 @@ CI is ACTIVE. Gateway provisioning proceeds independently and never blocks this
 cleanup, including when Gateway provisioning fails. Managed Edit completes Gateway work in
 the normal rolling job. The Gateway card lists saved configurations: use
 **+ Add** in its header and each row’s pencil/trash icons to edit/remove settings.
-Multiple Gateways can be configured. Each row links to its deployed API’s first
+Multiple Gateways can be configured. Each row shows only its newest available deployed API link, using the first
 route (or deployment endpoint when route parameters need values). Links appear
 automatically once available. Operation messages are not shown on the
 card; failures are written to the CI Compose server log. Edit → Save closes the

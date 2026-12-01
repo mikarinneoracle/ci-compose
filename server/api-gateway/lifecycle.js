@@ -42,6 +42,7 @@ class DeploymentGateways {
     if (fs.existsSync(directory)) for (const name of fs.readdirSync(directory).filter(n => /^[a-f0-9-]{36}\.json$/.test(n))) {
       const record = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
       if (`${record.id}.json` !== name) throw new Error('Invalid API Gateway checkpoint');
+      record.createdAt ||= fs.statSync(path.join(directory, name)).mtime.toISOString();
       this.records.set(record.id, record);
       if (record.status === 'running') schedule(() => this.run(record.id));
     }
@@ -52,7 +53,7 @@ class DeploymentGateways {
     fs.writeFileSync(file + '.tmp', JSON.stringify(record), { mode: 0o600 }); fs.renameSync(file + '.tmp', file);
     this.records.set(record.id, record);
   }
-  list(configId) { return [...this.records.values()].filter(r => r.configId === configId).map(r => ({ id: r.id, instanceId: r.instanceId, name: r.name, templateId: r.templateId || 'default', gatewayName: r.settings?.displayName || r.deployedSettings?.displayName, groupId: r.groupId, status: r.status, action: r.action, error: r.error, endpoint: r.endpoint, routePath: r.deployedSettings?.routes?.[0]?.path, message: r.message })); }
+  list(configId) { return [...this.records.values()].filter(r => r.configId === configId).map(r => ({ id: r.id, createdAt: r.createdAt, instanceId: r.instanceId, name: r.name, templateId: r.templateId || 'default', gatewayName: r.settings?.displayName || r.deployedSettings?.displayName, groupId: r.groupId, status: r.status, action: r.action, error: r.error, endpoint: r.endpoint, routePath: r.deployedSettings?.routes?.[0]?.path, message: r.message })); }
   matching(configId, instanceId, groupId) {
     return [...this.records.values()].filter(r => r.configId === configId && !['deleted', 'retained'].includes(r.action) && (groupId ? r.groupId === groupId : r.instanceId === instanceId));
   }
@@ -84,7 +85,7 @@ class DeploymentGateways {
       }
       throw new Error('An API Gateway operation is pending for this deployment. Wait before editing or changing power state.');
     }
-    if (!record) record = { id: randomUUID(), configId: configuration.id, compartmentId: configuration.config.compartmentId, region: configuration.config.region };
+    if (!record) record = { id: randomUUID(), createdAt: new Date().toISOString(), configId: configuration.id, compartmentId: configuration.config.compartmentId, region: configuration.config.region };
     const replacedInstanceIds = [...new Set([...(record.replacedInstanceIds || []), ...(replacesInstanceId ? [replacesInstanceId] : []), ...(record.instanceId && record.instanceId !== instance.id ? [record.instanceId] : [])])];
     const desired = structuredClone(settings === undefined ? record.deployedSettings || record.settings : normalizeSettings(settings));
     // A selected original CI follows its replacement; unrelated explicit CIs stay fixed.
