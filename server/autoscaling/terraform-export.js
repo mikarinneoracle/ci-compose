@@ -1,5 +1,6 @@
 'use strict';
 const { normalizeSettings, prepareMaster, isController, sanitizeCreateSecurityContexts, GROUP_TAG, ROLE_TAG, CONFIG_TAG, REVISION_TAG } = require('./model');
+const resourcePrincipals = require('../../public/js/container-resource-principals');
 
 function reject(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 class Expression { constructor(value) { this.value = value; } }
@@ -54,7 +55,8 @@ function buildGroupTerraform({ master, containers, vnics, settings, configuratio
   const saved = normalizeSettings(input, { compartmentId: master.compartmentId, region: configuration.config.region,
     projectName: configuration.config.projectName || configuration.name });
   const app = sanitizeCreateSecurityContexts({ containers: containers.filter(c => !isController(c)) }).containers;
-  const sourceTags = Object.fromEntries(Object.entries(master.freeformTags || {}).filter(([key]) => !key.startsWith('ciCompose')));
+  resourcePrincipals.assertReadable(master.freeformTags, app);
+  const sourceTags = Object.fromEntries(Object.entries(master.freeformTags || {}).filter(([key]) => !key.startsWith('ciCompose') || key === resourcePrincipals.tag));
   const details = prepareMaster({ displayName: master.displayName, compartmentId: master.compartmentId,
     freeformTags: sourceTags, containers: app, volumes: master.volumes || [] }, saved, { stateMode: 'runtime' });
   const controller = details.containers.find(isController);

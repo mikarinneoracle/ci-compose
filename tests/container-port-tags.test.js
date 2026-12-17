@@ -136,3 +136,16 @@ test('Compose import and export retain ports with encoded and legacy tags', asyn
         assert.deepEqual(compose.services['Super Jet'].ports, ['8080:8080']);
     }
 });
+
+test('Compose round-trips both resource principal values and preserves legacy omission', async () => {
+    const field = 'x-oci-resource-principal-disabled';
+    const services = { php: { image: 'php:1', [field]: true }, vault: { image: 'vault:1', [field]: false }, legacy: { image: 'app:1' } };
+    const { payload } = parser.convertToOCIPayload({ services }, { compartmentId: 'test-compartment', subnetId: 'test-subnet' });
+    assert.deepEqual(payload.containers.map(container => container.isResourcePrincipalDisabled), [true, false, undefined]);
+    const result = await call(serverHandlers().routes.get('POST /api/docker-compose/export'), { payload });
+    const exported = yaml.load(result.yaml).services;
+    assert.equal(exported.php[field], true);
+    assert.equal(exported.vault[field], false);
+    assert.equal(Object.hasOwn(exported.legacy, field), false);
+    assert.equal(parser.validateDockerCompose({ services: { php: { image: 'php:1', [field]: 'false' } } }).valid, false);
+});

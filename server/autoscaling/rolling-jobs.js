@@ -9,6 +9,7 @@ const { executeOperation } = require('./group-operations');
 const { imageContainer, inspectRolloutGroup } = require('./image-rollout');
 const { MAINTENANCE_TAG, paused, requested } = require('./maintenance');
 const { matchesName } = require('../../public/js/project-instances');
+const resourcePrincipals = require('../../public/js/container-resource-principals');
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 const live = instance => !['DELETED', 'DELETING'].includes(instance.lifecycleState);
 const finished = job => ['complete', 'cancelled', 'archived'].includes(job.status);
@@ -89,6 +90,7 @@ class RollingJobs {
     serializable.details.containers.forEach(container => {
       container.freeformTags = { ...container.freeformTags, ...serializable.details.freeformTags };
       if (Object.keys(container.freeformTags).length > 10) conflict('Container tags exceed the OCI limit in the planned replacement');
+      resourcePrincipals.validateTags(container.freeformTags);
     });
     const job = { version: 2, id, configId, requestConfig, apiGateway, plan: serializable, sourceMasterId: plan.master.id,
       deploymentName: plan.master.displayName,
@@ -98,6 +100,7 @@ class RollingJobs {
       for (const step of steps) for (const body of [step.details, ...step.details.containers]) {
         body.freeformTags[REVISION_TAG] = id;
         if (Object.keys(body.freeformTags).length > 10) conflict('Replica tags exceed the OCI limit in the planned replacement');
+        resourcePrincipals.validateTags(body.freeformTags);
       }
       Object.assign(job, { imageRollout, steps, balancerId: imageRollout.balancerId, total: 1 + steps.length });
     }
@@ -109,6 +112,8 @@ class RollingJobs {
     if (details) {
       details = structuredClone(details);
       details.freeformTags = { ...details.freeformTags, [OP_TAG]: id };
+      if (Object.keys(details.freeformTags).length > 10) conflict('Replacement metadata exceeds the OCI limit of 10 free-form tags');
+      resourcePrincipals.validateTags(details.freeformTags);
       details.containers.forEach(c => { c.freeformTags = { ...details.freeformTags }; });
     }
     const job = { version: 2, id, kind, apiGateway: context.configuration.projectResources?.apiGateway || (context.configuration.projectResources?.removeApiGateway === true ? null : undefined), configId: context.configuration.id, requestConfig: context.requestConfig,
@@ -299,7 +304,7 @@ class RollingJobs {
       }
       return count;
     };
-    const healthy = async id => this.wait(job, 'Replacement readiness / backend health', async () => {
+    const healthy = async (id, details) => this.wait(job, 'Replacement readiness / backend health', async () => {
       const instance = await tagged(id); if (!instance) return false;
       this.owned(job, instance, ['master', 'child']);
       if (['FAILED', 'DELETED', 'DELETING', 'INACTIVE'].includes(instance.lifecycleState)) throw new Error('Replacement is not running; inspect its container logs before resuming');
@@ -308,6 +313,13 @@ class RollingJobs {
       if (job.imageRollout) {
         const containers = await adapter.containers(await adapter.getInstance(id));
         if (imageContainer(containers, job.imageRollout.container).imageUrl !== job.imageRollout.imageUrl) conflict('A replacement backend does not use the requested image digest');
+        const byName = new Map(containers.map(container => [container.displayName, container]));
+        if (details.containers.some(container => {
+          const actual = byName.get(container.displayName);
+          return !actual || (actual.isResourcePrincipalDisabled === true) !== (container.isResourcePrincipalDisabled === true);
+        }) || instance.freeformTags?.[resourcePrincipals.tag] !== details.freeformTags?.[resourcePrincipals.tag]) {
+          conflict('A replacement container does not match the saved OCI resource principal settings');
+        }
       }
       return await adapter.register(job.balancerId, ip) ? instance : false;
     });
@@ -375,7 +387,7 @@ class RollingJobs {
         step.newId = await createChild(step); this.persist(job);
       }
       this.progress(job, 'health', `Waiting for backend health: ${step.name}`, step.name);
-      await healthy(step.newId); step.done = true; if (count) job.completed++; this.persist(job);
+      await healthy(step.newId, step.details); step.done = true; if (count) job.completed++; this.persist(job);
     };
     if (job.imageRollout && !job.preflightDone) {
       const { balancer } = await this.checkImageRolloutCohort(job, adapter);
@@ -444,7 +456,7 @@ class RollingJobs {
       this.persist(job);
     }
     this.progress(job, 'health', 'Waiting for master backend health', job.plan.master.displayName);
-    await healthy(job.replacementId);
+    await healthy(job.replacementId, job.plan.details);
     job.completed = Math.max(job.completed, 1); this.persist(job);
     for (const step of job.steps) {
       if (step.done) continue;

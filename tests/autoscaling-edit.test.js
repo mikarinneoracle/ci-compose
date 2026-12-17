@@ -88,13 +88,17 @@ test('enabled edit notice describes redeployment, controller and data loss', () 
 
 test('master Edit Save retains group settings independently of card and omits managed controller', async () => {
   const f = fixture({ enabled: false });
-  f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'existing', ciComposeRole: 'master' };
+  f.context.currentEditingInstance.freeformTags = { ciComposeGroup: 'existing', ciComposeRole: 'master', owner: 'keep' };
+  f.context.window.detailsContainers_old[0].isResourcePrincipalDisabled = true;
   f.context.window.detailsContainers_old.push({ displayName: 'CIComposeAutoscaler', imageUrl: 'managed:1' });
   await f.run();
   const create = f.requests.find(r => r.url === '/api/oci/container-instances?configId=selected');
   assert.equal(create.body.redeployMasterId, 'old');
   assert.equal(create.body.autoscaling, undefined);
   assert.deepEqual(create.body.containers.map(c => c.displayName), ['php-app']);
+  assert.equal(create.body.containers[0].isResourcePrincipalDisabled, true);
+  assert.equal(create.body.freeformTags.owner, 'keep');
+  assert.equal(create.body.freeformTags.ciComposeGroup, undefined);
   assert.equal(f.requests.some(r => r.url.includes('/autoscaling/validate')), false);
   assert.match(f.confirmations[0], /Replace the master and replicas one at a time/);
   assert.equal(f.reviews.length, 0);

@@ -71,6 +71,9 @@ function memberDetails({ master, containers }, token, target) {
     if (!container.displayName || !container.imageUrl || container.volumeMounts?.some(mount => !mount.mountPath || !volumes.some(volume => volume.name === mount.volumeName))) {
       reject('A member has an unreadable container image or volume mount');
     }
+    if (isController(container) && container.isResourcePrincipalDisabled === true) {
+      reject('The managed controller requires OCI resource principal access before an image rollout');
+    }
   }
   const details = childFromMaster(master, containers, token, master.displayName);
   for (const key of ['gracefulShutdownTimeoutInSeconds', 'definedTags', 'securityContext']) if (master[key] != null) details[key] = master[key];

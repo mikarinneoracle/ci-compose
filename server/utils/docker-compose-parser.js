@@ -1,5 +1,6 @@
 const yaml = require('js-yaml');
 const ContainerPortTags = require('../../public/js/container-port-tags');
+const { composeField } = require('../../public/js/container-resource-principals');
 
 /**
  * Parse Docker Compose YAML string to object
@@ -38,6 +39,9 @@ function validateDockerCompose(composeObject) {
   Object.entries(composeObject.services).forEach(([serviceName, service]) => {
     if (!service.image && !service.build) {
       errors.push(`Service "${serviceName}": "image" or "build" is required (build not supported, use pre-built images)`);
+    }
+    if (Object.hasOwn(service, composeField) && typeof service[composeField] !== 'boolean') {
+      errors.push(`Service "${serviceName}": "${composeField}" must be a boolean`);
     }
   });
 
@@ -539,7 +543,7 @@ function convertToOCIPayload(composeObject, ociConfig) {
     const container = {
       displayName: displayName,
       imageUrl: imageUrl,
-      isResourcePrincipalDisabled: false,
+      ...(Object.hasOwn(service, composeField) ? { isResourcePrincipalDisabled: service[composeField] } : {}),
       resourceConfig: resourceConfig,
       freeformTags: { ...freeformTags }
     };

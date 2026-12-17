@@ -1,6 +1,7 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
 const PORT_TAGS = require('../../public/js/container-port-tags');
+const resourcePrincipals = require('../../public/js/container-resource-principals');
 const { backendSetName } = require('../../public/js/autoscaling-names');
 const CONTROLLER_NAME = 'CIComposeAutoscaler';
 // Retain support for masters deployed before the capitalization change.
@@ -125,7 +126,9 @@ function prepareMaster(details, input, context) {
   // Older controller images require this internal field. Derive it from the port; never require a UI selection.
   settings.loadBalancer.containerName = application.displayName;
   const groupId = context?.groupId || randomUUID();
-  const tags = groupTags(details.freeformTags, groupId, 'master');
+  // The controller always uses OCI identity and is injected only on the master.
+  // Keep the map to user containers so existing controllers can copy it to replicas.
+  const tags = groupTags(resourcePrincipals.withTag(details.freeformTags, details.containers), groupId, 'master');
   if (context?.stateMode === 'runtime') {
     settings.stateMode = 'runtime';
     settings.revisionId = context.revisionId || randomUUID();
@@ -139,6 +142,7 @@ function prepareMaster(details, input, context) {
     tags[REVISION_TAG] = settings.revisionId;
   } else tags[CONTROL_TAG] = JSON.stringify({ v: 1, d: settings.minReplicas, p: false, c: Date.now(), s: 'STARTING' });
   if (Object.keys(tags).length + (context?.stateMode === 'runtime' ? 1 : 2) > 10) fail('Autoscaling requires five free-form tag slots on the master');
+  resourcePrincipals.validateTags(tags);
   groupTags(tags, groupId, 'child', randomUUID()); // Validate child tag budget before creating the master.
   settings.groupId = groupId;
   // Copy only SDK create fields supplied by the existing create path; no credentials are stored in state.
@@ -211,14 +215,19 @@ function childFromMaster(master, containers, operation, displayName) {
   details.displayName = displayName;
   details.shapeConfig = pick(master.shapeConfig, ['ocpus', 'memoryInGBs']);
   details.containerRestartPolicy = 'ALWAYS';
-  details.freeformTags = groupTags(master.freeformTags, master.freeformTags[GROUP_TAG], 'child', operation);
+  const application = containers.filter(c => !isController(c));
+  resourcePrincipals.assertReadable(master.freeformTags, application);
+  details.freeformTags = groupTags(resourcePrincipals.withTag(master.freeformTags, application), master.freeformTags[GROUP_TAG], 'child', operation);
+  resourcePrincipals.validateTags(details.freeformTags);
   details.vnics = master.vnics.map((vnic, index) => ({
     ...pick(vnic, ['subnetId', 'nsgIds', 'skipSourceDestCheck']),
     isPublicIpAssigned: false,
     ...(vnic.purpose ? { purpose: vnic.purpose } : index === 0 ? { purpose: 'PRIMARY' } : {})
   }));
-  details.containers = containers.filter(c => !isController(c)).map(c => ({
-    ...pick(c, ['displayName', 'imageUrl', 'isResourcePrincipalDisabled', 'resourceConfig', 'environmentVariables', 'arguments', 'command', 'volumeMounts', 'securityContext', 'healthChecks']),
+  details.containers = application.map(c => ({
+    ...pick(c, ['displayName', 'imageUrl']),
+    ...(typeof c.isResourcePrincipalDisabled === 'boolean' ? { isResourcePrincipalDisabled: c.isResourcePrincipalDisabled } : {}),
+    ...pick(c, ['resourceConfig', 'environmentVariables', 'arguments', 'command', 'volumeMounts', 'securityContext', 'healthChecks']),
     freeformTags: { ...details.freeformTags }
   }));
   if (!details.containers.length) fail('Replica template has no application containers');

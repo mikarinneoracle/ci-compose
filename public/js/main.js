@@ -2967,6 +2967,7 @@ async function displayContainerInstanceDetails(instance) {
     html += '</div>';
     
     // Store containers data for CRUD operations (convert to editable format)
+    const recordedPrincipals = ContainerResourcePrincipals.read(freeformTags);
     const detailsContainersData = (instance.containers || []).map((container, idx) => {
         const containerName = container.displayName || container.name || 'N/A';
         const resourceConfig = container.resourceConfig || {};
@@ -2974,11 +2975,13 @@ async function displayContainerInstanceDetails(instance) {
         const vcpus = resourceConfig.vcpus || resourceConfig.vcpusLimit || 1;
         
         const portNum = ContainerPortTags.port(freeformTags, containerName) || null;
+        const principalDisabled = ContainerResourcePrincipals.value({ ...container, displayName: containerName }, recordedPrincipals);
         return {
             index: idx,
             containerId: container.containerId || container.id, // Preserve containerId for logs
             displayName: containerName,
             imageUrl: container.imageUrl || container.image || container.imageName || 'N/A',
+            isResourcePrincipalDisabled: principalDisabled === true || Object.hasOwn(recordedPrincipals, containerName) ? principalDisabled : undefined,
             resourceConfig: {
                 memoryInGBs: memory,
                 vcpus: vcpus
@@ -3568,6 +3571,7 @@ function editContainerInDetails(index, instanceId) {
     document.getElementById('editContainerIndex').value = index;
     document.getElementById('editContainerName').value = container.displayName || '';
     document.getElementById('editContainerImage').value = container.imageUrl || '';
+    document.getElementById('editContainerDisableResourcePrincipal').checked = container.isResourcePrincipalDisabled === true;
     
     // Get architecture from CI to populate memory dropdown correctly
     const architecture = currentEditingInstance?.freeformTags?.architecture || 'x86';
@@ -4406,6 +4410,7 @@ async function saveCIChanges(instanceId) {
             const cleaned = {
                 displayName: container.displayName,
                 imageUrl: container.imageUrl,
+                isResourcePrincipalDisabled: container.isResourcePrincipalDisabled,
                 resourceConfig: {
                     memoryInGBs: parseFloat(container.resourceConfig?.memoryInGBs) || 16,
                     vcpus: parseFloat(container.resourceConfig?.vcpus) || 1
@@ -4451,7 +4456,12 @@ async function saveCIChanges(instanceId) {
         }
         
         // Build freeformTags (architecture, volumes and ports)
-        const baseFreeformTags = {};
+        const priorTags = currentEditingInstance.freeformTags || {};
+        const previousPortKeys = new Set((currentEditingInstance.containers || []).flatMap(container => container.displayName &&
+            /^\d+$/.test(ContainerPortTags.port(priorTags, container.displayName)) ? [container.displayName, ContainerPortTags.key(container.displayName)] : []));
+        const baseFreeformTags = Object.fromEntries(Object.entries(priorTags).filter(([key]) =>
+            !['volumes', 'fileSystems'].includes(key) && !previousPortKeys.has(key) &&
+            !/^ciCompose(?:Group|Role|Operation|Control|Pending|Endpoint|Config|Revision)$/.test(key)));
         
         // Add architecture tag from current instance or default to x86
         const architecture = currentEditingInstance.freeformTags?.architecture || 'x86';
@@ -4789,6 +4799,7 @@ async function duplicateContainerInstance(instanceId) {
             return {
                 displayName: container.displayName,
                 imageUrl: container.imageUrl,
+                isResourcePrincipalDisabled: container.isResourcePrincipalDisabled,
                 resourceConfig: {
                     memoryInGBs: container.resourceConfig?.memoryInGBs || instanceMemory,
                     vcpus: container.resourceConfig?.vcpus || instanceOcpus
@@ -5027,6 +5038,7 @@ async function restartContainerInstance(instanceId) {
                 
                 // Fetch container details to get full configuration
                 // Note: We'll replace volumeMounts later with volumes from current config
+                const recordedPrincipals = ContainerResourcePrincipals.read(instance.freeformTags);
                 if (instance.containers && instance.containers.length > 0) {
                     for (const container of instance.containers) {
                         const containerId = container.containerId || container.id;
@@ -5040,6 +5052,7 @@ async function restartContainerInstance(instanceId) {
                                     restoreConfig.containers.push({
                                         displayName: containerDetails.displayName || container.displayName,
                                         imageUrl: containerDetails.imageUrl,
+                                        isResourcePrincipalDisabled: ContainerResourcePrincipals.value({ ...container, ...containerDetails }, recordedPrincipals),
                                         resourceConfig: containerDetails.resourceConfig,
                                         environmentVariables: containerDetails.environmentVariables || {},
                                         command: containerDetails.command,
@@ -5052,6 +5065,7 @@ async function restartContainerInstance(instanceId) {
                                     restoreConfig.containers.push({
                                         displayName: container.displayName,
                                         imageUrl: container.imageUrl,
+                                        isResourcePrincipalDisabled: ContainerResourcePrincipals.value(container, recordedPrincipals),
                                         resourceConfig: container.resourceConfig || { memoryInGBs: 16, vcpus: 1 },
                                         environmentVariables: container.environmentVariables || {},
                                         command: container.command,
@@ -5066,6 +5080,7 @@ async function restartContainerInstance(instanceId) {
                                 restoreConfig.containers.push({
                                     displayName: container.displayName,
                                     imageUrl: container.imageUrl,
+                                    isResourcePrincipalDisabled: ContainerResourcePrincipals.value(container, recordedPrincipals),
                                     resourceConfig: container.resourceConfig || { memoryInGBs: 16, vcpus: 1 },
                                     environmentVariables: container.environmentVariables || {},
                                     command: container.command,
@@ -5148,6 +5163,7 @@ async function restartContainerInstance(instanceId) {
                     const cleaned = {
                         displayName: container.displayName,
                         imageUrl: container.imageUrl,
+                        isResourcePrincipalDisabled: container.isResourcePrincipalDisabled,
                         resourceConfig: container.resourceConfig || {
                             memoryInGBs: 16,
                             vcpus: 1
@@ -5385,6 +5401,7 @@ async function saveToResourceManager(instanceId) {
     try {
         // Get current instance data
         const containers = window[`detailsContainers_${instanceId}`] || [];
+        const exportTags = ContainerResourcePrincipals.withTag(currentEditingInstance.freeformTags, containers);
         const volumes = window[`detailsVolumes_${instanceId}`] || [];
         const ports = window[`detailsPorts_${instanceId}`] || [];
         const config = getConfiguration();
@@ -5451,7 +5468,7 @@ async function saveToResourceManager(instanceId) {
                     memory_limit_in_gbs: container.resourceConfig?.memoryInGBs || 16,
                     vcpus_limit: container.resourceConfig?.vcpus || 1
                 },
-                is_resource_principal_disabled: "false"
+                is_resource_principal_disabled: container.isResourcePrincipalDisabled === true
             };
             
             if (container.environmentVariables && Object.keys(container.environmentVariables).length > 0) {
@@ -5554,7 +5571,7 @@ ${containersConfig.map((container, idx) => {
     image_url    = "${container.image_url}"
     display_name = "${container.display_name}"
     
-    is_resource_principal_disabled = "${container.is_resource_principal_disabled}"
+    is_resource_principal_disabled = ${container.is_resource_principal_disabled}
     
     resource_config {
       memory_limit_in_gbs = "${container.resource_config.memory_limit_in_gbs}"
@@ -5614,7 +5631,8 @@ ${vol.subnet_id ? `
 ` : ''}  }`).join('\n\n') : ''}
   
   freeform_tags = {
-${Object.entries(currentEditingInstance.freeformTags || {}).map(([k, v]) => `    "${k}" = "${String(v).replace(/"/g, '\\"')}"`).join('\n')}
+${Object.entries(exportTags).map(([key, value]) => `    ${JSON.stringify(key)} = ${JSON.stringify(String(value).replace(/\$\{/g, () => '$${').replace(/%\{/g, '%%{'))}`).join('\n')}
+
   }
 }
 
@@ -6171,6 +6189,7 @@ function editContainer(index) {
     document.getElementById('editContainerIndex').value = index;
     document.getElementById('editContainerName').value = container.displayName || '';
     document.getElementById('editContainerImage').value = container.imageUrl || '';
+    document.getElementById('editContainerDisableResourcePrincipal').checked = container.isResourcePrincipalDisabled === true;
     
     // Populate memory dropdown based on CI architecture
     const archRadio = document.querySelector('input[name="ciArchitecture"]:checked');
@@ -6260,6 +6279,7 @@ function saveEditedContainer() {
     const container = {
         displayName: document.getElementById('editContainerName').value.trim(),
         imageUrl: document.getElementById('editContainerImage').value.trim(),
+        isResourcePrincipalDisabled: document.getElementById('editContainerDisableResourcePrincipal').checked,
         resourceConfig: {
             memoryInGBs: parseFloat(document.getElementById('editContainerMemory').value),
             vcpus: parseFloat(document.getElementById('editContainerVcpus').value)
@@ -9058,6 +9078,7 @@ async function confirmCreateContainerInstance() {
         const cleaned = {
             displayName: container.displayName,
             imageUrl: container.imageUrl,
+            isResourcePrincipalDisabled: container.isResourcePrincipalDisabled,
             resourceConfig: {
                 memoryInGBs: memoryInGBs,
                 vcpus: vcpus
@@ -9788,6 +9809,7 @@ async function importToCreateCI() {
             return {
                 displayName: container.displayName,
                 imageUrl: container.imageUrl,
+                isResourcePrincipalDisabled: container.isResourcePrincipalDisabled,
                 resourceConfig: resourceConfig,
                 environmentVariables: container.environmentVariables || {},
                 command: container.command || [],

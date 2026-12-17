@@ -29,6 +29,13 @@ Start with minimum 2, maximum 4 and automatic scale-out OFF. Save the project re
 - **Resource Manager export:** through the master, preview and confirm an independent-copy stack. Verify the archive contains `main.tf.json` with a fresh group/revision, configured minimum, master/controller, sidecars, LB/backend set/listener and no source IDs/IPs. Stack creation must not start a Plan/Apply job. Review the Terraform/controller ownership notes before separately authorizing any Plan/Apply acceptance run.
 - **Optional cleanup:** only on explicit approval, preview and delete this test group. Verify its master, children and LB are removed while external logs/storage/IAM and the original PHP group remain intact.
 
+## Resource principal isolation and image-only rollout
+
+1. In a separate two-member group, enable **Disable OCI resource principal access** on PHP. Leave access enabled for VaultReader and LogWriter so they can use the instance's existing IAM policies. Confirm that OCI reports `isResourcePrincipalDisabled: true` for PHP and `false` for the sidecars and master controller. Check `ciComposeResourcePrincipals` on both instances against their individual application and sidecar settings.
+2. Verify in the PHP process that OCI's resource principal credential environment is absent without printing credential values. Check that the application's `/ready` endpoint confirms MySQL and Valkey, then send a request and find the corresponding application entry in the configured OCI log. Healthy LB backends alone do not prove that LogWriter delivered the log.
+3. Use the [image-only API](../LOCAL_REST_ENDPOINTS.md#image-only-rolling-updates-from-ci) while sending requests with one cookie jar. Verify the same group and LB, both healthy replacement backends, the target digest, and the same resource principal settings and tags. Record the session counter across a backend change.
+4. Import a legacy Compose service with the resource principal extension omitted and confirm that the create request keeps access enabled and omits the resource principal tag.
+
 ## Record the result
 
 Record configuration ID, tested commit, architecture, image references/digests when available, job IDs, min/max and signal settings, observed size/health, HTTP success/error counts and any unresolved errors. Exclude credentials and application secrets. Mark each check passed, failed or not run; local tests alone do not count as agent/cloud acceptance.

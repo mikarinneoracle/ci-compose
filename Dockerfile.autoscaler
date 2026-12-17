@@ -11,5 +11,6 @@ WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY server/autoscaling ./server/autoscaling
 COPY public/js/container-port-tags.js ./public/js/container-port-tags.js
+COPY public/js/container-resource-principals.js ./public/js/container-resource-principals.js
 COPY public/js/autoscaling-names.js ./public/js/autoscaling-names.js
 CMD ["node", "server/autoscaling/run.js"]

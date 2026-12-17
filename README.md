@@ -10,6 +10,7 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 
 ## Latest updates
 
+- **Container-level OCI resource principal access.** Turn on **Disable OCI resource principal access** in an application container's editor while leaving it off for sidecars that use OCI services. The setting round-trips through Compose YAML, and the `ciComposeResourcePrincipals` deployment tag records the selected settings. Image-only updates preserve each member's live OCI settings. [Container Instances REST fields](LOCAL_REST_ENDPOINTS.md#container-instances)
 - **Image-only rolling update API.** GitHub Actions and Bitbucket Pipelines can roll out one application image by SHA-256 digest and poll the existing rolling update job. CI Compose preserves each member's mounts and VNIC settings and verifies the digest and backend health on the same load balancer. [API and CI example](LOCAL_REST_ENDPOINTS.md#image-only-rolling-updates-from-ci)
 - **Wait cursor for dialogs.** Deployment details, Load Balancer Details and other dialogs that fetch data show a wait cursor while opening.
 - **Archive failed rolling updates.** Open **Update stopped** and select **Archive failed update**. CI Compose verifies that the group's Container Instances and LB/NLB are gone, removes the row and keeps the job diagnostics. [Rolling update recovery](docs/ROLLING_UPDATES.md#recovery-before-the-first-resource-change-2026-11-03)

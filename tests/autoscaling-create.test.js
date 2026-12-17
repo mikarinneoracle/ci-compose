@@ -7,7 +7,8 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const testDirectories = [];
 test.after(() => testDirectories.forEach(directory => fs.rmSync(directory, { recursive: true, force: true })));
-const { normalizeSettings, CONTROLLER_NAME } = require('../server/autoscaling/model');
+const { normalizeSettings, CONTROLLER_NAME, childFromMaster } = require('../server/autoscaling/model');
+const { tag: principalTag } = require('../public/js/container-resource-principals');
 function server() {
   const routes = new Map(); const requests = []; const rollingPlans = []; const archiveEntries = [];
   const app = { use() {}, listen() {}, get(p, h) { routes.set(`GET ${p}`, h); }, post(p, h) { routes.set(`POST ${p}`, h); }, put() {}, delete(p,h) {routes.set(`DELETE ${p}`,h);} };
@@ -117,7 +118,45 @@ test('real deployment REST path injects exactly one controller and preserves app
   assert.equal(details.freeformTags.nginx, '8080');
   assert.equal(details.containerRestartPolicy, 'ALWAYS');
   assert.equal(details.freeformTags.ciComposeRole, 'master');
+  assert.equal(details.containers[0].isResourcePrincipalDisabled, false);
+  assert.equal(details.freeformTags[principalTag], undefined);
   assert.equal(JSON.parse(details.containers[1].environmentVariables.CI_COMPOSE_AUTOSCALING).groupId, details.freeformTags.ciComposeGroup);
+});
+test('HA create sets resource principal access independently and carries the deployment tag to replicas', async () => {
+  const s = server(), body = s.body();
+  Object.assign(body.containers[0], { displayName: 'php', isResourcePrincipalDisabled: true });
+  body.containers.push({ displayName: 'VaultReader', imageUrl: 'vaultreader:1', isResourcePrincipalDisabled: false },
+    { displayName: 'LogWriter', imageUrl: 'logwriter:1', isResourcePrincipalDisabled: false });
+  body.freeformTags = { php: '8080', owner: 'demo' };
+  body.autoscaling.minReplicas = s.context.scope.configuration.projectResources.autoscaling.minReplicas = 2;
+  const result = await s.call(body);
+  assert.equal(result.code, 200, result.data.error);
+  const master = s.requests[0].createContainerInstanceDetails;
+  const expected = { php: true, VaultReader: false, LogWriter: false };
+  assert.deepEqual(JSON.parse(master.freeformTags[principalTag]), expected);
+  assert.equal(master.freeformTags.owner, 'demo');
+  assert.equal(master.containers.find(container => container.displayName === CONTROLLER_NAME).isResourcePrincipalDisabled, false);
+  const replica = childFromMaster(master, master.containers, 'retry-token', 'nginx 1 auto-scaled 1');
+  for (const instance of [master, replica]) {
+    assert.deepEqual(JSON.parse(instance.freeformTags[principalTag]), expected);
+    for (const container of instance.containers) assert.equal(container.isResourcePrincipalDisabled, expected[container.displayName] ?? false);
+  }
+});
+
+test('explicit false is tagged and invalid flags or metadata overflow never reach OCI create', async () => {
+  const s = server();
+  const standalone = s.body(); delete standalone.autoscaling;
+  standalone.containers[0].isResourcePrincipalDisabled = false;
+  assert.equal((await s.call(standalone)).code, 200);
+  assert.deepEqual(JSON.parse(s.requests[0].createContainerInstanceDetails.freeformTags[principalTag]), { nginx: false });
+  const invalid = s.body(); invalid.containers[0].isResourcePrincipalDisabled = 'false';
+  assert.equal((await s.call(invalid)).code, 400);
+  const tooLong = s.body(); tooLong.containers.push({ displayName: 'x'.repeat(250), imageUrl: 'example/image:1', isResourcePrincipalDisabled: true });
+  assert.match((await s.call(tooLong)).data.error, /256 characters/);
+  const tooMany = s.body(); tooMany.containers[0].isResourcePrincipalDisabled = true;
+  for (let index = 0; index < 5; index++) tooMany.freeformTags[`custom${index}`] = 'keep';
+  assert.equal((await s.call(tooMany)).code, 400);
+  assert.equal(s.requests.length, 1);
 });
 test('region discovery requires region in the selected CLI profile and does not use SDK defaults', () => {
   for (const configured of ['us-phoenix-1',undefined]) {
@@ -150,14 +189,17 @@ test('retired automatic IAM flag cannot create IAM resources during deployment',
 });
 
 test('REST master edit validates then queues rolling work without inline cloud mutations', async () => {
-  const s = server(); const initial = await s.call();
+  const s = server(), create = s.body();
+  create.containers[0].isResourcePrincipalDisabled = true;
+  const initial = await s.call(create);
   const original = { ...s.requests[0].createContainerInstanceDetails, id: 'old', lifecycleState: 'ACTIVE' };
   const controller = original.containers.find(c => c.displayName === CONTROLLER_NAME);
-  original.containers = [{ displayName: CONTROLLER_NAME, containerId: 'controller' }];
+  const app = original.containers[0];
+  original.containers = [{ displayName: CONTROLLER_NAME, containerId: 'controller' }, { displayName: 'nginx', containerId: 'app' }];
   let etag = '1'; const mutations = [];
   Object.assign(s.clients.containerInstancesClient, {
     async getContainerInstance() { return { containerInstance: structuredClone(original), etag }; },
-    async getContainer() { return { container: controller }; },
+    async getContainer({ containerId }) { return { container: containerId === 'controller' ? controller : app }; },
     async updateContainerInstance(r) { mutations.push('retire'); original.freeformTags = r.updateContainerInstanceDetails.freeformTags; etag = '2'; },
     async stopContainerInstance() { mutations.push('stop'); original.lifecycleState = 'INACTIVE'; etag = '3'; },
     async listContainerInstances() { return { containerInstanceCollection: { items: [original] } }; }
@@ -175,7 +217,13 @@ test('REST master edit validates then queues rolling work without inline cloud m
   const request = { createContainerInstanceDetails: s.rollingPlans[0].details };
   assert.equal(request.createContainerInstanceDetails.freeformTags.ciComposeGroup, initial.data.data.freeformTags.ciComposeGroup);
   assert.equal(request.createContainerInstanceDetails.containers[0].imageUrl, 'nginx:new');
+  assert.equal(request.createContainerInstanceDetails.containers[0].isResourcePrincipalDisabled, true);
+  assert.deepEqual(JSON.parse(request.createContainerInstanceDetails.freeformTags[principalTag]), { nginx: true });
   assert.equal(JSON.parse(request.createContainerInstanceDetails.containers.at(-1).environmentVariables.CI_COMPOSE_AUTOSCALING).loadBalancer.backendPort, 8080);
+  body.containers[0].isResourcePrincipalDisabled = false;
+  assert.equal((await s.call(body)).code, 202);
+  assert.deepEqual(JSON.parse(s.rollingPlans.at(-1).details.freeformTags[principalTag]), { nginx: false });
+  assert.equal(s.rollingPlans.at(-1).details.containers[0].isResourcePrincipalDisabled, false);
 });
 
 test('removed Auto-scaling intent queues a controller-free standalone job; missing intent cannot remove a group', async () => {

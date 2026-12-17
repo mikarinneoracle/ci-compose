@@ -673,6 +673,10 @@
                                                 <input type="text" class="form-control" id="editContainerImage" required placeholder="docker.io/library/nginx:latest">
                                                 <small class="form-text text-muted">Container image URL</small>
                                             </div>
+                                            <div class="form-check mb-3">
+                                                <input type="checkbox" class="form-check-input" id="editContainerDisableResourcePrincipal">
+                                                <label class="form-check-label" for="editContainerDisableResourcePrincipal">Disable OCI resource principal access</label>
+                                            </div>
                                                 <div class="row">
                                                 <div class="col-md-6 mb-3">
                                                     <label for="editContainerMemory" class="form-label">Memory (GB) <span class="text-danger">*</span></label>
@@ -1516,6 +1520,7 @@ oci resource-manager job create-apply-job \
     <!-- Custom JS -->
     <script src="js/project-instances.js"></script>
     <script src="js/container-port-tags.js"></script>
+    <script src="js/container-resource-principals.js"></script>
     <script src="js/autoscaling-names.js"></script>
     <script src="js/autoscaling.js"></script>
     <script src="js/api-gateway.js"></script>

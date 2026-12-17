@@ -24,6 +24,7 @@ const dockerComposeParser = require('./server/utils/docker-compose-parser');
 const yaml = require('js-yaml');
 const configStore = require('./server/config-store');
 const ContainerPortTags = require('./public/js/container-port-tags');
+const resourcePrincipals = require('./public/js/container-resource-principals');
 const autoscaling = require('./server/autoscaling/model');
 const { loadMasterRedeploy, prepareMasterRedeploy } = require('./server/autoscaling/redeploy');
 const { RollingJobs } = require('./server/autoscaling/rolling-jobs');
@@ -1419,6 +1420,7 @@ registerAutoscalingRoutes(app, { getScope: getConfigurationScope, getRequestConf
 app.post('/api/oci/container-instances', async (req, res) => {
   let createSummary;
   let redeployContext;
+  let replacementSource;
   let gatewayConfiguration, gatewaySettings;
 
   try {
@@ -1438,6 +1440,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
         const { containerInstance: old } = await createOCIClients(requestConfig).containerInstancesClient.getContainerInstance({ containerInstanceId: req.body.replacesInstanceId });
         if (old.compartmentId !== req.body.compartmentId || old.displayName !== req.body.displayName || old.freeformTags?.ciComposeGroup) throw new Error('Invalid standalone replacement target');
         if (!require('./public/js/project-instances').matchesName(old, gatewayConfiguration.config.projectName)) throw new Error('Replacement is outside the selected configuration name');
+        replacementSource = old;
         const pending = gatewayLifecycle.find(gatewayConfiguration.id, old.id);
         if (pending?.status === 'running') throw new Error('Wait for the existing API Gateway operation before replacing this deployment');
       }
@@ -1454,6 +1457,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
       }
       requestConfig.region = region;
       redeployContext = await loadMasterRedeploy(createOCIClients(requestConfig).containerInstancesClient, req.body.redeployMasterId, { compartmentId, region });
+      replacementSource = redeployContext.master;
       redeployContext.stateMode = 'runtime';
       if (req.body.removeAutoscaling === true) {
         redeployContext.configuration = configuration;
@@ -1530,6 +1534,25 @@ app.post('/api/oci/container-instances', async (req, res) => {
       });
     }
 
+    const principalValues = await Promise.all(containers.map(async container => {
+      const { isResourcePrincipalDisabled: disabled, displayName } = container;
+      if (disabled !== undefined && typeof disabled !== 'boolean') {
+        throw Object.assign(new Error(`isResourcePrincipalDisabled must be a boolean for container ${displayName}`), { statusCode: 400 });
+      }
+      if (disabled !== undefined || !replacementSource) return disabled;
+      const source = replacementSource.containers?.find(item => item.displayName === displayName);
+      const id = source?.containerId || source?.id;
+      if (!id) {
+        resourcePrincipals.assertReadable(replacementSource.freeformTags, [{ displayName }]);
+        return undefined;
+      }
+      const { container: live } = await containerInstancesClient.getContainer({ containerId: id });
+      if (live.displayName !== displayName) throw Object.assign(new Error('Source container changed during replacement'), { statusCode: 409 });
+      resourcePrincipals.assertReadable(replacementSource.freeformTags, [live]);
+      return live.isResourcePrincipalDisabled === true || Object.hasOwn(replacementSource.freeformTags || {}, resourcePrincipals.tag)
+        ? live.isResourcePrincipalDisabled : undefined;
+    }));
+
     // Get availability domain - required for container instances
     // Extract tenancy ID from config file
     const ociConfig = readOCIConfig(requestConfig.configPath, requestConfig.profile);
@@ -1584,7 +1607,7 @@ app.post('/api/oci/container-instances', async (req, res) => {
       const containerDetail = {
         displayName: container.displayName,
         imageUrl: container.imageUrl,
-        isResourcePrincipalDisabled: false,
+        isResourcePrincipalDisabled: principalValues[idx] === true,
         resourceConfig: {
           memoryLimitInGBs: memoryLimitInGBs,
           vcpusLimit: vcpusLimit
@@ -1734,8 +1757,13 @@ app.post('/api/oci/container-instances', async (req, res) => {
     };
     
     // Add freeformTags to container instance if provided
-    if (freeformTags && typeof freeformTags === 'object' && Object.keys(freeformTags).length > 0) {
-      containerInstanceDetails.freeformTags = ContainerPortTags.normalize(freeformTags, containers);
+    const normalizedTags = freeformTags && typeof freeformTags === 'object' ? ContainerPortTags.normalize(freeformTags, containers) : undefined;
+    const deploymentTags = resourcePrincipals.withTag(normalizedTags, containerDetails,
+      principalValues.some(value => value !== undefined));
+    if (Object.keys(deploymentTags).length > 0) containerInstanceDetails.freeformTags = deploymentTags;
+    if (Object.hasOwn(deploymentTags, resourcePrincipals.tag)) for (const container of containerDetails) {
+      container.freeformTags = { ...container.freeformTags, [resourcePrincipals.tag]: deploymentTags[resourcePrincipals.tag] };
+      resourcePrincipals.validateTags({ ...deploymentTags, ...container.freeformTags });
     }
 
     // Add volumes if provided
@@ -2771,13 +2799,13 @@ app.post('/api/docker-compose/parse', (req, res) => {
 // Docker Compose - Export OCI instance to YAML
 app.post('/api/docker-compose/export', async (req, res) => {
   try {
-    const { containerInstancesClient } = createOCIClients(getOCIRequestConfig(req));
     const { instanceId, payload } = req.body;
 
     let ociPayload = payload;
 
     // If instanceId provided, fetch from OCI
     if (instanceId && !payload) {
+      const { containerInstancesClient } = createOCIClients(getOCIRequestConfig(req));
       const getContainerInstanceRequest = {
         containerInstanceId: instanceId
       };
@@ -2788,7 +2816,10 @@ app.post('/api/docker-compose/export', async (req, res) => {
       // Convert instance to payload format
       ociPayload = {
         displayName: instance.displayName,
-        containers: instance.containers || [],
+        containers: await Promise.all((instance.containers || []).map(async reference => {
+          const { container } = await containerInstancesClient.getContainer({ containerId: reference.containerId || reference.id });
+          return container;
+        })),
         volumes: instance.volumes || [],
         freeformTags: instance.freeformTags || {}
       };
@@ -2810,6 +2841,7 @@ app.post('/api/docker-compose/export', async (req, res) => {
     const containers = ociPayload.containers || [];
     const volumes = ociPayload.volumes || [];
     const freeformTags = ociPayload.freeformTags || {};
+    const recordedPrincipals = resourcePrincipals.read(freeformTags);
 
     // Convert containers to services
     containers.forEach(container => {
@@ -2817,6 +2849,8 @@ app.post('/api/docker-compose/export', async (req, res) => {
       const service = {
         image: container.imageUrl
       };
+      const disabled = resourcePrincipals.value(container, recordedPrincipals);
+      if (disabled !== undefined) service[resourcePrincipals.composeField] = disabled;
 
       // Container name
       if (container.displayName) {

@@ -9,6 +9,7 @@ const { prepareMaster, GROUP_TAG, ROLE_TAG, CONTROL_TAG, OP_TAG, REVISION_TAG, i
 const { prepareMasterRedeploy } = require('../server/autoscaling/redeploy');
 const { registerRoutes } = require('../server/autoscaling/routes');
 const { MAINTENANCE_TAG, paused } = require('../server/autoscaling/maintenance');
+const { tag: principalTag } = require('../public/js/container-resource-principals');
 function fixture(t, { children = 2, minimum = 2, scale = true, runtimeSource = false,
   vnics = [{ subnetId: 'private', purpose: 'PRIMARY' }], queue = true, application = {} } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-compose-rolling-'));
@@ -87,12 +88,13 @@ function rolloutFixture(t) {
     volumes: [{ name: 'secret', volumeType: 'EMPTYDIR' }, { name: 'logs', volumeType: 'EMPTYDIR' }],
     vnics: [{ subnetId: 'private', purpose: 'PRIMARY', isPublicIpAssigned: false, nsgIds: ['master-nsg'] }],
     containers: [
-      { displayName: 'php', imageUrl: 'registry.example:5000/demo/php:latest', environmentVariables: { APP_MODE: 'demo' },
+      { displayName: 'php', imageUrl: 'registry.example:5000/demo/php:latest', isResourcePrincipalDisabled: true, environmentVariables: { APP_MODE: 'demo' },
         resourceConfig: { vcpusLimit: 0.5, memoryLimitInGBs: 1 }, volumeMounts: [{ volumeName: 'secret', mountPath: '/secret', isReadOnly: true },
           { volumeName: 'logs', mountPath: '/var/log', isReadOnly: false }] },
-      { displayName: 'VaultReader', imageUrl: 'vaultreader:2.0.2', environmentVariables: { secret_ocid: 'vault-reference' },
+      { displayName: 'VaultReader', imageUrl: 'vaultreader:2.0.2', isResourcePrincipalDisabled: false, environmentVariables: { secret_ocid: 'vault-reference' },
         volumeMounts: [{ volumeName: 'secret', mountPath: '/secret', isReadOnly: false }] },
-      { displayName: 'LogWriter', imageUrl: 'logwriter:2.0.2', volumeMounts: [{ volumeName: 'logs', mountPath: '/var/log', isReadOnly: true }] }
+      { displayName: 'LogWriter', imageUrl: 'logwriter:2.0.2', isResourcePrincipalDisabled: false,
+        volumeMounts: [{ volumeName: 'logs', mountPath: '/var/log', isReadOnly: true }] }
     ]
   } });
   const child = f.instances.get('child-1');
@@ -146,6 +148,10 @@ function rolloutFixture(t) {
 
 test('image-only REST rollout checkpoints both member templates and resumes a lost create response', async t => {
   const f = rolloutFixture(t);
+  // The recorded tag can lag behind OCI. The replica also has different actual access.
+  f.instances.get('old-master').freeformTags[principalTag] = '{"php":false}';
+  f.instances.get('child-1').containers[0].isResourcePrincipalDisabled = false;
+  f.instances.get('child-1').freeformTags[principalTag] = '{"php":true}';
   const { status, data } = await f.post();
   assert.equal(status, 202, data.error);
   assert.equal(data.statusUrl, `/api/autoscaling/rolling-updates/${data.jobId}?configId=selected`);
@@ -160,6 +166,8 @@ test('image-only REST rollout checkpoints both member templates and resumes a lo
   assert.equal(fs.statSync(checkpoint).mode & 0o777, 0o600);
   assert.deepEqual(queued.plan.details.vnics[0].nsgIds, ['master-nsg']);
   assert.deepEqual(queued.steps[0].details.vnics[0].nsgIds, ['replica-specific-nsg']);
+  assert.deepEqual(JSON.parse(queued.plan.details.freeformTags[principalTag]), { php: true, VaultReader: false, LogWriter: false });
+  assert.deepEqual(JSON.parse(queued.steps[0].details.freeformTags[principalTag]), { php: false, VaultReader: false, LogWriter: false });
   const deleteInstance = f.adapter.deleteGroupInstance;
   f.adapter.deleteGroupInstance = async (id, role) => {
     await deleteInstance(id, role);
@@ -189,6 +197,10 @@ test('image-only REST rollout checkpoints both member templates and resumes a lo
     const [php, vault, logs] = replacement.containers;
     assert.equal(php.imageUrl, imageUrl);
     assert.equal(php.environmentVariables.APP_MODE, appMode);
+    assert.equal(php.isResourcePrincipalDisabled, appMode === 'demo');
+    assert.equal(vault.isResourcePrincipalDisabled, false);
+    assert.equal(logs.isResourcePrincipalDisabled, false);
+    assert.deepEqual(JSON.parse(replacement.freeformTags[principalTag]), { php: appMode === 'demo', VaultReader: false, LogWriter: false });
     assert.deepEqual(php.resourceConfig, { vcpusLimit: 0.5, memoryLimitInGBs: 1 });
     assert.deepEqual(replacement.vnics[0].nsgIds, [nsg]);
     assert.equal(replacement.freeformTags[REVISION_TAG], data.jobId);
@@ -200,6 +212,29 @@ test('image-only REST rollout checkpoints both member templates and resumes a lo
     assert.equal(logs.imageUrl, 'logwriter:2.0.2');
   }
   assert.deepEqual(await f.post(), { status: 200, data: { success: true, status: 'already_deployed' } });
+});
+
+test('image rollouts retain legacy omissions and reject unverifiable disabled values before OCI writes', async t => {
+  const f = rolloutFixture(t);
+  for (const instance of f.instances.values()) {
+    delete instance.freeformTags[principalTag];
+    for (const container of instance.containers) delete container.isResourcePrincipalDisabled;
+  }
+  f.instances.get('child-1').freeformTags[principalTag] = '{"php":true}';
+  const rejected = await f.post();
+  assert.equal(rejected.status, 409);
+  assert.match(rejected.data.error, /verify a disabled OCI resource principal/);
+  assert.deepEqual(f.events, []);
+  delete f.instances.get('child-1').freeformTags[principalTag];
+  const accepted = await f.post();
+  assert.equal(accepted.status, 202, accepted.data.error);
+  await f.jobs.run(accepted.data.jobId);
+  const final = (await f.poll(accepted.data.jobId)).data.job;
+  assert.equal(final.status, 'complete', final.error);
+  for (const instance of [...f.instances.values()].filter(item => item.lifecycleState === 'ACTIVE')) {
+    assert.equal(instance.freeformTags[principalTag], undefined);
+    assert.equal(instance.containers[0].isResourcePrincipalDisabled, undefined);
+  }
 });
 
 test('simultaneous rollouts reserve one group job and deduplicate matching requests', async t => {
