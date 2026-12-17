@@ -85,13 +85,10 @@ class RollingJobs {
     app.containers = app.containers.filter(container => !isController(container));
     serializable.settings = { ...serializable.settings, stateMode: 'runtime', revisionId: id };
     serializable.details = prepareMaster(app, serializable.settings, { groupId: serializable.settings.groupId,
-      region: serializable.settings.region, stateMode: 'runtime', revisionId: id, preserveContainerTags: Boolean(imageRollout) });
+      region: serializable.settings.region, stateMode: 'runtime', revisionId: id });
     serializable.details.freeformTags[OP_TAG] = serializable.operation.t;
-    serializable.details.containers.forEach(container => {
-      container.freeformTags = { ...container.freeformTags, ...serializable.details.freeformTags };
-      if (Object.keys(container.freeformTags).length > 10) conflict('Container tags exceed the OCI limit in the planned replacement');
-      resourcePrincipals.validateTags(container.freeformTags);
-    });
+    resourcePrincipals.validateTags(serializable.details.freeformTags);
+    serializable.details.containers.forEach(container => { container.freeformTags = { ...serializable.details.freeformTags }; });
     const job = { version: 2, id, configId, requestConfig, apiGateway, plan: serializable, sourceMasterId: plan.master.id,
       deploymentName: plan.master.displayName,
       sourceRevision: plan.settings.revisionId, sourceStateMode: plan.settings.stateMode,

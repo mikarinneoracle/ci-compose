@@ -351,6 +351,33 @@ test('CI Create validates all Gateway templates and returns every operation ID',
   assert.equal(s.requests.length, 1, 'Invalid second Gateway must fail before creating another CI');
 });
 
+test('standalone Edit Save sends the complete deployment tag map on every container', async () => {
+  const s = server();
+  s.clients.containerInstancesClient.getContainerInstance = async () => ({
+    containerInstance: { id: 'old', displayName: 'nginx 1', compartmentId: 'compartment', freeformTags: {}, lifecycleState: 'ACTIVE' }
+  });
+  const payload = s.body();
+  delete payload.autoscaling;
+  payload.replacesInstanceId = 'old';
+  payload.freeformTags = { architecture: 'x86', nginx: '8080', volumes: 'logs:/var/log/nginx' };
+  payload.containers = [
+    { displayName: 'nginx', imageUrl: 'nginx:latest', isResourcePrincipalDisabled: true },
+    { displayName: 'OsReader', imageUrl: 'osreader:1', isResourcePrincipalDisabled: false },
+    { displayName: 'LogWriter', imageUrl: 'logwriter:1', isResourcePrincipalDisabled: false }
+  ];
+  const result = await s.call(payload);
+  assert.equal(result.code, 202, result.data.error);
+  const { createContainerInstanceDetails: details } = s.requests[0];
+  assert.deepEqual({ ...details.freeformTags }, {
+    ...payload.freeformTags, [principalTag]: '{"nginx":true,"OsReader":false,"LogWriter":false}'
+  });
+  for (const [index, container] of details.containers.entries()) {
+    assert.deepEqual({ ...container.freeformTags }, { ...details.freeformTags });
+    assert.equal(container.definedTags, undefined);
+    assert.equal(container.isResourcePrincipalDisabled, payload.containers[index].isResourcePrincipalDisabled);
+  }
+});
+
 test('standalone Edit Save returns 202 and a durable server operation without waiting for Gateway or deleting inline', async () => {
   const s = server(); configureGatewayFixture(s);
   const old = { id: 'old', displayName: 'nginx 1', compartmentId: 'compartment', freeformTags: {}, lifecycleState: 'ACTIVE' };

@@ -85,9 +85,7 @@ function memberDetails({ master, containers }, token, target) {
   const application = containers.filter(container => !isController(container));
   for (const [index, container] of details.containers.entries()) {
     const original = application[index];
-    for (const key of ['workingDirectory', 'definedTags']) if (original[key] != null) container[key] = original[key];
-    const tagOverrides = Object.fromEntries(Object.entries(original.freeformTags || {}).filter(([key]) => !key.startsWith('ciCompose')));
-    container.freeformTags = { ...container.freeformTags, ...tagOverrides };
+    if (original.workingDirectory != null) container.workingDirectory = original.workingDirectory;
   }
   details.containerRestartPolicy = master.containerRestartPolicy || details.containerRestartPolicy;
   imageContainer(details.containers, target.container).imageUrl = target.imageUrl;
@@ -152,7 +150,7 @@ async function prepareImageRollout({ configuration, compartmentId, groupId, requ
   if (images.some(image => repository(image) !== currentRepository)) reject('The named container does not use the same image repository on all members');
   const app = memberDetails(source, undefined, target);
   if (app.containerRestartPolicy !== 'ALWAYS') reject('The managed master restart policy cannot be preserved by this rollout');
-  const plan = prepareMasterRedeploy({ ...context, stateMode: 'runtime', preserveContainerTags: true }, app);
+  const plan = prepareMasterRedeploy({ ...context, stateMode: 'runtime' }, app);
   const steps = snapshots.filter(snapshot => snapshot !== source).sort((a, b) => a.master.displayName.localeCompare(b.master.displayName)).map(snapshot => {
     const token = randomUUID();
     return { oldId: snapshot.master.id, name: snapshot.master.displayName, token, details: memberDetails(snapshot, token, target) };

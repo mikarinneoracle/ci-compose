@@ -152,6 +152,13 @@ test('image-only REST rollout checkpoints both member templates and resumes a lo
   f.instances.get('old-master').freeformTags[principalTag] = '{"php":false}';
   f.instances.get('child-1').containers[0].isResourcePrincipalDisabled = false;
   f.instances.get('child-1').freeformTags[principalTag] = '{"php":true}';
+  for (const [id, owner] of [['old-master', 'master'], ['child-1', 'replica']]) {
+    const member = f.instances.get(id);
+    member.freeformTags.owner = owner;
+    member.definedTags = { Demo: { owner } };
+    member.containers[0].freeformTags = { owner: 'stale', oldPort: '1234' };
+    member.containers[0].definedTags = { Demo: { owner: 'stale' } };
+  }
   const { status, data } = await f.post();
   assert.equal(status, 202, data.error);
   assert.equal(data.statusUrl, `/api/autoscaling/rolling-updates/${data.jobId}?configId=selected`);
@@ -168,6 +175,14 @@ test('image-only REST rollout checkpoints both member templates and resumes a lo
   assert.deepEqual(queued.steps[0].details.vnics[0].nsgIds, ['replica-specific-nsg']);
   assert.deepEqual(JSON.parse(queued.plan.details.freeformTags[principalTag]), { php: true, VaultReader: false, LogWriter: false });
   assert.deepEqual(JSON.parse(queued.steps[0].details.freeformTags[principalTag]), { php: false, VaultReader: false, LogWriter: false });
+  for (const [details, owner] of [[queued.plan.details, 'master'], [queued.steps[0].details, 'replica']]) {
+    assert.equal(details.freeformTags.owner, owner);
+    assert.deepEqual(details.definedTags, { Demo: { owner } });
+    for (const container of details.containers) {
+      assert.deepEqual(container.freeformTags, details.freeformTags);
+      assert.equal(container.definedTags, undefined);
+    }
+  }
   const deleteInstance = f.adapter.deleteGroupInstance;
   f.adapter.deleteGroupInstance = async (id, role) => {
     await deleteInstance(id, role);

@@ -1630,11 +1630,6 @@ app.post('/api/oci/container-instances', async (req, res) => {
         containerDetail.volumeMounts = container.volumeMounts;
       }
       
-      // Add freeformTags to container if provided (e.g., port information)
-      if (container.freeformTags && typeof container.freeformTags === 'object' && Object.keys(container.freeformTags).length > 0) {
-        containerDetail.freeformTags = ContainerPortTags.normalize(container.freeformTags, containers);
-      }
-
       return containerDetail;
     });
 
@@ -1760,10 +1755,10 @@ app.post('/api/oci/container-instances', async (req, res) => {
     const normalizedTags = freeformTags && typeof freeformTags === 'object' ? ContainerPortTags.normalize(freeformTags, containers) : undefined;
     const deploymentTags = resourcePrincipals.withTag(normalizedTags, containerDetails,
       principalValues.some(value => value !== undefined));
-    if (Object.keys(deploymentTags).length > 0) containerInstanceDetails.freeformTags = deploymentTags;
-    if (Object.hasOwn(deploymentTags, resourcePrincipals.tag)) for (const container of containerDetails) {
-      container.freeformTags = { ...container.freeformTags, [resourcePrincipals.tag]: deploymentTags[resourcePrincipals.tag] };
-      resourcePrincipals.validateTags({ ...deploymentTags, ...container.freeformTags });
+    if (Object.keys(deploymentTags).length > 0) {
+      containerInstanceDetails.freeformTags = deploymentTags;
+      // OCI requires any container tag map sent on create to match the instance.
+      for (const container of containerDetails) container.freeformTags = { ...deploymentTags };
     }
 
     // Add volumes if provided
