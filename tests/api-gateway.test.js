@@ -155,7 +155,7 @@ test('Gateway card lists each template with row edit/remove controls and leaves 
   const html = f.panels.apiGatewayCardContent.innerHTML;
   assert.equal(f.panels.apiGatewayEditButton.textContent, '+ Add');
   for (const index of [0, 1]) {
-    assert.ok(html.includes(`showApiGatewaySettings(${index})`));
+    assert.ok(html.includes(`withModalWaitCursor(showApiGatewaySettings, ${index})`));
     assert.ok(html.includes(`removeApiGatewaySettings(${index})`));
   }
   assert.match(html, /Private API/);

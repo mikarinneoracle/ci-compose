@@ -29,6 +29,10 @@ function registerRoutes(app, { getScope, getRequestConfig, createProvider, creat
       try { const { configuration } = getScope(req); res.json({ success: true, job: await rollingJobs.cancel(req.params.jobId, configuration.id) }); }
       catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
     });
+    app.post('/api/autoscaling/rolling-updates/:jobId/archive', async (req, res) => {
+      try { const { configuration } = getScope(req); res.json({ success: true, job: await rollingJobs.archive(req.params.jobId, configuration.id) }); }
+      catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
+    });
   }
   app.get('/api/autoscaling/subnets', async (req, res) => {
     try {

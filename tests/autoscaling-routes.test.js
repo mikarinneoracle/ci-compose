@@ -203,6 +203,21 @@ test('preflight cancellation endpoint enforces selected configuration before rel
   assert.deepEqual(cancelled, [['job', 'selected']]); assert.equal(f.writes(), 0);
 });
 
+test('archive endpoint is scoped to the selected configuration and preserves check errors', async () => {
+  const calls = [];
+  const f = fixture({}, { async archive(id, configId) {
+    calls.push([id, configId]);
+    throw Object.assign(new Error('The load balancer still exists in OCI.'), { statusCode: 409 });
+  } });
+  const path = '/api/autoscaling/rolling-updates/:jobId/archive';
+  assert.equal((await call(f, 'POST', path, {}, {})).status, 400);
+  assert.equal(calls.length, 0);
+  const result = await call(f, 'POST', path);
+  assert.equal(result.status, 409);
+  assert.match(result.data.error, /load balancer still exists/);
+  assert.deepEqual(calls, [['job', 'selected']]);
+});
+
 test('group Stop and Restart require confirmation, current reviewed membership and selected scope before queuing', async () => {
   for (const kind of ['stop', 'restart']) {
     const queued = [];

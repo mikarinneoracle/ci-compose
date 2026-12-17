@@ -131,6 +131,7 @@ All routes require the selected `configId`. Status contains no application templ
 | GET | `/api/autoscaling/rolling-updates/:jobId` | Current phase, completion count, bounded events, failure message and non-secret group/LB view metadata for the LB modal, including during master replacement. |
 | POST | `/api/autoscaling/rolling-updates/:jobId/resume` | Resume the stored plan of a failed update. |
 | POST | `/api/autoscaling/rolling-updates/:jobId/cancel` | Cancel a failed operation only when `canCancel` is true. Preflight cancellation releases the local job; failed pre-drain rolling restart may also clear its owned LB maintenance marker. Never assume no OCI writes. Uses selected `configId`. |
+| POST | `/api/autoscaling/rolling-updates/:jobId/archive` | Archive a failed rolling update after read-only OCI checks confirm that its Container Instances and LB/NLB are gone. The local checkpoint and failure details remain available by job ID. |
 
 Runtime status snapshots are stored in `.ci-compose/runtime.json` and marked `stale` when returned after a temporary OCI outage. `GET /api/oci/container-instances/:instanceId/autoscaling/configuration?configId=...` returns the non-secret deployment settings for UI recovery. Runtime groups reject legacy pause/resume and disable workflows in favor of the 2.0 group controls.
 

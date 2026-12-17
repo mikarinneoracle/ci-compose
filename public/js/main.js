@@ -2519,7 +2519,7 @@ async function displayContainerInstancesWithDetails(instances, loadId = null, co
             containersDisplay = containerElements.join(', ');
         }
         
-        html += '<tr style="cursor: pointer;" onclick="showContainerInstanceDetails(\'' + instance.id + '\')">';
+        html += '<tr style="cursor: pointer;" onclick="withModalWaitCursor(showContainerInstanceDetails, \'' + instance.id + '\')">';
         const operation = instance.replacementOperation;
         const operationLabel = operation?.status === 'failed' ? 'Update failed — see server log'
             : ({ creating: 'Creating replacement', deleting: 'Removing original CI' })[operation?.phase];
@@ -2552,6 +2552,18 @@ function toggleDeletedCIs() {
         previousInstanceStates.clear();
         // Reload container instances to apply the filter with spinner
         loadContainerInstances(true);
+    }
+}
+
+let pendingModalOpens = 0;
+async function withModalWaitCursor(openModal, ...args) {
+    const root = document.documentElement;
+    pendingModalOpens++;
+    root.classList.add('modal-opening');
+    try {
+        return await openModal(...args);
+    } finally {
+        if (--pendingModalOpens === 0) root.classList.remove('modal-opening');
     }
 }
 
@@ -2950,7 +2962,7 @@ async function displayContainerInstanceDetails(instance) {
     // CRUD buttons only visible in edit mode (controlled by isInEditMode flag) - grouped together
     html += '<div class="d-flex">';
     html += `<button class="btn btn-info btn-sm me-1" id="detailsAddContainerBtn" onclick="addContainerToDetails()" style="display: none;"><i class="bi bi-plus"></i> Add Container</button>`;
-    html += `<button class="btn btn-secondary btn-sm me-1" id="detailsAddSidecarBtn" onclick="showAddSidecarModalToDetails()" style="display: none;"><i class="bi bi-plus"></i> Add Sidecar</button>`;
+    html += `<button class="btn btn-secondary btn-sm me-1" id="detailsAddSidecarBtn" onclick="withModalWaitCursor(showAddSidecarModalToDetails)" style="display: none;"><i class="bi bi-plus"></i> Add Sidecar</button>`;
     html += '</div>';
     html += '</div>';
     
@@ -3155,7 +3167,7 @@ async function displayContainerInstanceDetails(instance) {
     html += '<div class="col-12 mb-4">';
     html += '<div class="d-flex justify-content-between align-items-center mb-3">';
     html += '<h5 class="border-bottom pb-2 mb-0">File Systems</h5>';
-    html += `<button class="btn btn-success btn-sm" id="detailsAddFileSystemBtn" onclick="addFileSystemToDetails('${containerInstanceId}')" style="display: none;"><i class="bi bi-plus"></i> Add File System</button>`;
+    html += `<button class="btn btn-success btn-sm" id="detailsAddFileSystemBtn" onclick="withModalWaitCursor(addFileSystemToDetails, '${containerInstanceId}')" style="display: none;"><i class="bi bi-plus"></i> Add File System</button>`;
     html += '</div>';
     html += '<p class="text-muted small mb-2">OCI File Storage exports are mounted into the containers through their mount paths.</p>';
     html += '<div class="table-responsive"><table class="table table-sm">';
@@ -4147,7 +4159,7 @@ function renderDetailsFileSystemRow(fileStorage, idx, instanceId) {
                 <code title="${escapeHtmlAttribute(exportId)}">${escapeHtml(exportDisplay)}</code>
             </td>
             <td id="fileSystemActions_${idx}" style="display: ${actionsDisplay}; border-bottom: 1px solid #dee2e6; white-space: nowrap;">
-                <button class="btn btn-success btn-sm me-1" onclick="editFileSystemInDetails(${idx}, '${instanceId}')"><i class="bi bi-pencil"></i></button>
+                <button class="btn btn-success btn-sm me-1" onclick="withModalWaitCursor(editFileSystemInDetails, ${idx}, '${instanceId}')"><i class="bi bi-pencil"></i></button>
                 <button class="btn btn-danger btn-sm" onclick="deleteFileSystemInDetails(${idx}, '${instanceId}')"><i class="bi bi-trash"></i></button>
             </td>
         </tr>
@@ -4688,7 +4700,7 @@ async function duplicateContainerInstance(instanceId) {
         const config = getConfiguration();
 
         // Open the Create CI modal to initialize form, name counter, and defaults
-        await showCreateContainerInstanceModal();
+        await withModalWaitCursor(showCreateContainerInstanceModal);
 
         // Determine architecture from tags or shape
         let architecture = currentEditingInstance.freeformTags?.architecture;
@@ -8380,7 +8392,7 @@ function updateFileStoragesTable() {
                             >${escapeHtml(displayName)}</span>
                         </td>
                         <td style="border-bottom: 1px solid #dee2e6;">
-                            <button type="button" class="btn btn-success btn-sm me-1" onclick="editFileStorage(${index})"><i class="bi bi-pencil"></i></button>
+                            <button type="button" class="btn btn-success btn-sm me-1" onclick="withModalWaitCursor(editFileStorage, ${index})"><i class="bi bi-pencil"></i></button>
                             <button type="button" class="btn btn-danger btn-sm" onclick="deleteFileStorage(${index})"><i class="bi bi-trash"></i></button>
                         </td>
                     </tr>
@@ -8405,7 +8417,7 @@ function updateFileStoragesTable() {
                         <td style="border-bottom: 1px solid #dee2e6;"><code>${escapeHtml(fileStorage.mountPath || 'N/A')}</code></td>
                         <td style="border-bottom: 1px solid #dee2e6;"><code title="${escapeHtmlAttribute(fileStorage.exportId || '')}">${escapeHtml(exportDisplay)}</code></td>
                         <td style="border-bottom: 1px solid #dee2e6;">
-                            <button type="button" class="btn btn-success btn-sm me-1" onclick="editFileStorage(${index})"><i class="bi bi-pencil"></i></button>
+                            <button type="button" class="btn btn-success btn-sm me-1" onclick="withModalWaitCursor(editFileStorage, ${index})"><i class="bi bi-pencil"></i></button>
                             <button type="button" class="btn btn-danger btn-sm" onclick="deleteFileStorage(${index})"><i class="bi bi-trash"></i></button>
                         </td>
                     </tr>
@@ -9735,7 +9747,7 @@ async function importToCreateCI() {
         importModal.hide();
         
         // Open create CI modal (this will reset containersData and reload volumes/ports, so we populate after)
-        showCreateContainerInstanceModal();
+        void withModalWaitCursor(showCreateContainerInstanceModal);
         
         // Re-load volumes/ports after modal opens (to get the merged data we just saved)
         loadPortsAndVolumesForCIName(config.projectName);

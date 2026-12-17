@@ -451,6 +451,11 @@ table td strong,
     border-right: none !important;
 }
 
+html.modal-opening,
+html.modal-opening * {
+    cursor: wait !important;
+}
+
 /* Collapsible resource cards on the main page */
 .resource-card-toggle {
     width: 2rem;

@@ -5,15 +5,17 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const main=fs.readFileSync(require.resolve('../public/js/main'),'utf8');
 const badgeSource=main.slice(main.indexOf('function getStateColor('),main.indexOf('// Sidecar data storage'));
+const cursorSource=main.slice(main.indexOf('let pendingModalOpens'),main.indexOf('async function showContainerInstanceDetails('));
 function fixture(){
-  const pending=new Map(),requests=[],shown=[],timers=[],cleared=[],operations=[];
+  const pending=new Map(),requests=[],shown=[],timers=[],cleared=[],operations=[],classes=new Set();
   const panel={innerHTML:'',querySelector(selector){return {addEventListener(name,fn){if(selector==='[data-scale-down]')panel.scaleDown=fn;}};}};
   const footer={innerHTML:'',querySelector:panel.querySelector};
   const element={listeners:new Map(),addEventListener(name,fn){this.listeners.set(name,fn);}};
   const modal={show(){shown.push(panel.innerHTML);},hide(){element.listeners.get('hidden.bs.modal')?.();}};
   const context=vm.createContext({URL,
     configurationState:{id:'selected'},getConfiguration:()=>({projectName:'PHP'}),
-    document:{getElementById:id=>id==='loadBalancerModal'?element:id==='loadBalancerDetails'?panel:id==='loadBalancerFooterActions'?footer:null},
+    document:{documentElement:{classList:{add:name=>classes.add(name),remove:name=>classes.delete(name)}},
+      getElementById:id=>id==='loadBalancerModal'?element:id==='loadBalancerDetails'?panel:id==='loadBalancerFooterActions'?footer:null},
     bootstrap:{Modal:class {static getInstance(){return modal;}}},
     escapeHtml:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),
     buildOCIUrl:(path,params)=>`${path}?configId=${params.configId}`,
@@ -23,19 +25,21 @@ function fixture(){
   });
   vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'),'utf8'),context);
   vm.runInContext(badgeSource,context);
+  vm.runInContext(cursorSource,context);
   vm.runInContext("deploymentBalancers = {scope:autoscalingCardLinkScope(),entries:new Map([['master',{id:'master',name:'PHP 3',data:null}]])}; runGroupOperation = recordOperation",context);
   const status={loadBalancerId:'lb',loadBalancerType:'lb',loadBalancerState:'ACTIVE',members:[{name:'PHP 3',privateIp:'10.0.0.1',backendHealth:'OK',lifecycleState:'ACTIVE'},{name:'PHP 3 auto-scaled 1',privateIp:'10.0.0.2',backendHealth:'OK',lifecycleState:'ACTIVE'},{name:'PHP 3 auto-scaled 2',privateIp:'10.0.0.3',backendHealth:'OK',lifecycleState:'ACTIVE'}],ready:3,minReplicas:2,maxReplicas:5,stateMode:'runtime',
     addresses:[{ipAddress:'192.0.2.3',isPublic:true}],listener:{protocol:'HTTP',port:80},loadBalancerShape:{name:'flexible',minBandwidthMbps:10,maxBandwidthMbps:100}};
   const settings={loadBalancer:{backendPort:8080,backendSetName:'PHP',create:{displayName:'PHP LB'}},health:{path:'/ready',port:8080}};
   return {context,panel,footer,element,modal,shown,requests,timers,cleared,operations,status,settings,
-    open:()=>vm.runInContext("showLoadBalancerDetails('master')",context),
+    waiting:()=>classes.has('modal-opening'),open:()=>vm.runInContext("withModalWaitCursor(showLoadBalancerDetails, 'master')",context),
     resolve:key=>pending.get(key).resolve({ok:true,json:async()=>key==='settings'?{settings}:status}),reject:key=>pending.get(key).reject(new Error('temporary outage'))};
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 test('LB modal preloads both reads before opening, includes backend details and routes Scale down to its master',async()=>{
   const f=fixture(),opening=f.open();assert.equal(f.requests.length,2);assert.equal(f.shown.length,0);
-  f.resolve('status');await settle();assert.equal(f.shown.length,0);
-  f.resolve('settings');await opening;assert.equal(f.shown.length,1);
+  assert.equal(f.waiting(),true);
+  f.resolve('status');await settle();assert.equal(f.shown.length,0);assert.equal(f.waiting(),true);
+  f.resolve('settings');await opening;assert.equal(f.shown.length,1);assert.equal(f.waiting(),false);
   for(const text of ['PHP LB','/ready','8080','192.0.2.3','PHP 3 auto-scaled 1','flexible','10–100 Mbps'])assert.ok(f.panel.innerHTML.includes(text),text);
   assert.match(f.footer.innerHTML,/Scale down to minimum \(2\)/);
   assert.doesNotMatch(f.panel.innerHTML,/data-scale-down/);

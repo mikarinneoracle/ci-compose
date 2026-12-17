@@ -8,7 +8,7 @@ const { operationToken } = require('./runtime-state');
 const { executeOperation } = require('./group-operations');
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 const live = instance => !['DELETED', 'DELETING'].includes(instance.lifecycleState);
-const finished = job => ['complete', 'cancelled'].includes(job.status);
+const finished = job => ['complete', 'cancelled', 'archived'].includes(job.status);
 // Rolling preflight only reads OCI. Its persisted completion precedes every cloud write.
 const canCancel = job => job.version === 2 && job.status === 'failed' && (
   !job.kind && !job.preflightDone && !job.originalDeleted && !job.replacementId && !job.bootstrap && !job.completed ||
@@ -25,7 +25,7 @@ class RollingJobs {
       const job = JSON.parse(fs.readFileSync(path.join(directory, filename), 'utf8'));
       if (![1, 2].includes(job.version) || `${job.id}.json` !== filename) throw new Error('Invalid rolling update checkpoint');
       this.jobs.set(job.id, job);
-      if (job.version === 1 && job.status !== 'complete') {
+      if (job.version === 1 && !finished(job)) {
         job.status = 'failed'; job.error = 'Legacy rolling update checkpoint requires reconciliation before using the no-metadata update engine.'; this.persist(job);
       } else if (job.status === 'running') schedule(() => this.run(job.id));
     }
@@ -112,6 +112,37 @@ class RollingJobs {
     job.message = 'Update cancelled before any resource changes. Review the configuration, then use master Edit → Save.';
     job.plan.details = null; this.persist(job); return this.public(job);
   }
+  async archive(id, configId) {
+    const job = this.jobs.get(id); this.get(id, configId);
+    if (job.status === 'archived') return this.public(job);
+    if (job.status !== 'failed' || (job.kind && job.kind !== 'rolling') || this.running.has(id)) conflict('Only a failed rolling update can be archived');
+
+    this.running.add(id);
+    try {
+      const { adapter } = await this.createContext(job);
+      const { groupId, loadBalancer } = job.plan.settings;
+      const exists = async read => {
+        try { return (await read()).lifecycleState !== 'DELETED'; }
+        catch (error) { if (error.statusCode === 404) return false; throw error; }
+      };
+      const members = await adapter.listInstances();
+      const instanceIds = new Set([job.sourceMasterId, job.replacementId, job.bootstrap?.newId,
+        ...(job.steps || []).flatMap(step => [step.oldId, step.newId])].filter(Boolean));
+      if (members.some(instance => instance.lifecycleState !== 'DELETED' &&
+        (instanceIds.has(instance.id) || instance.freeformTags?.[GROUP_TAG] === groupId)) ||
+        (await Promise.all([...instanceIds].map(instanceId => exists(async () => (await adapter.getTaggedInstance(instanceId)).instance)))).some(Boolean)) {
+        conflict('Container Instances still exist in OCI. Archive the update after they have been deleted.');
+      }
+      const balancerIds = new Set([job.balancerId, loadBalancer.id].filter(Boolean));
+      if (await adapter.findBalancer({ includeInactive: true }) ||
+        (await Promise.all([...balancerIds].map(balancerId => exists(() => adapter.getBalancer(balancerId))))).some(Boolean)) {
+        conflict('The load balancer still exists in OCI. Archive the update after it has been deleted.');
+      }
+      const archived = { ...job, status: 'archived' };
+      this.persist(archived);
+      return this.public(archived);
+    } finally { this.running.delete(id); }
+  }
   async cancelRestart(job) {
     // Reserve cancellation while clearing the owned pause marker. No member has
     // been drained/restarted; only the controller's maintenance request is undone.
@@ -154,6 +185,21 @@ class RollingJobs {
       catch (error) { if (error.statusCode === 404) return null; throw error; }
     };
     const group = async () => (await adapter.listInstances()).filter(i => i.freeformTags?.[GROUP_TAG] === settings.groupId && live(i));
+    const snapshotMasterVnics = async () => {
+      const { master } = await adapter.replacementTemplate({ id: job.sourceMasterId });
+      if (!master.vnics?.length || master.vnics.some(vnic => !vnic.subnetId)) conflict('Could not read the master VNIC configuration before replacement');
+      const sourceVnics = [...master.vnics];
+      job.plan.details.vnics = job.plan.details.vnics.map((vnic, index) => {
+        const purpose = vnic.purpose || (index === 0 ? 'PRIMARY' : 'SECONDARY');
+        const sourceIndex = sourceVnics.findIndex(source => source.subnetId === vnic.subnetId && source.purpose === purpose);
+        if (sourceIndex === -1) return vnic;
+        const [source] = sourceVnics.splice(sourceIndex, 1);
+        return { ...vnic, nsgIds: source.nsgIds ?? [],
+          ...(typeof source.skipSourceDestCheck === 'boolean' ? { skipSourceDestCheck: source.skipSourceDestCheck } : {}),
+          ...(typeof source.isPublicIpAssigned === 'boolean' ? { isPublicIpAssigned: source.isPublicIpAssigned } : {}) };
+      });
+      job.masterVnicsCaptured = true;
+    };
     const endpoint = async instance => instance.freeformTags?.[ENDPOINT_TAG] || await adapter.privateIp(await adapter.getInstance(instance.id));
     const serving = async excluded => {
       const members = await group(); let count = 0;
@@ -242,26 +288,35 @@ class RollingJobs {
       if (children.some(i => i.lifecycleState !== 'ACTIVE')) conflict('Wait for all replicas to be active before rolling update');
       if (children.length && !await serving(job.sourceMasterId)) conflict('At least one healthy replica is required before replacing the master');
       const target = settings.scaleOutEnabled ? Math.min(settings.maxReplicas, Math.max(settings.minReplicas, members.length)) : settings.minReplicas;
-      job.target = target;
       // Save the complete ordered plan before the first cloud write.
-      job.steps = children.map((child, index) => ({ oldId: child.id, name: child.displayName, token: randomUUID(), removeOnly: index >= target - 1 }));
+      const steps = children.map((child, index) => ({ oldId: child.id, name: child.displayName, token: randomUUID(), removeOnly: index >= target - 1 }));
+      let bootstrap;
       if (!children.length && target > 1) {
-        job.bootstrap = { name: nextName(job.plan.master.displayName, await adapter.listInstances()), token: randomUUID() };
-        if (job.sourceStateMode === 'runtime') job.bootstrap.token = operationToken({ groupId: settings.groupId, revisionId: job.sourceRevision }, 'child', Number(job.bootstrap.name.match(/(\d+)$/)[1]));
+        bootstrap = { name: nextName(job.plan.master.displayName, await adapter.listInstances()), token: randomUUID() };
+        if (job.sourceStateMode === 'runtime') bootstrap.token = operationToken({ groupId: settings.groupId, revisionId: job.sourceRevision }, 'child', Number(bootstrap.name.match(/(\d+)$/)[1]));
         // The bootstrap is created from the old application first, then updated below.
-        job.steps.push({ name: job.bootstrap.name, token: randomUUID(), bootstrap: true });
+        steps.push({ name: bootstrap.name, token: randomUUID(), bootstrap: true });
       }
-      const plannedChildren = job.steps.filter(step => !step.removeOnly).length;
-      const names = [...await adapter.listInstances(), ...job.steps.map(step => ({ displayName: step.name }))];
+      const plannedChildren = steps.filter(step => !step.removeOnly).length;
+      const names = [...await adapter.listInstances(), ...steps.map(step => ({ displayName: step.name }))];
       for (let n = plannedChildren; n < target - 1; n++) {
         const name = nextName(job.plan.master.displayName, names); names.push({ displayName: name });
-        job.steps.push({ name, token: randomUUID() });
+        steps.push({ name, token: randomUUID() });
       }
+      if (!job.masterVnicsCaptured) await snapshotMasterVnics();
+      Object.assign(job, { target, steps, bootstrap });
       const controller = job.plan.details.containers.find(isController);
       const input = JSON.parse(controller.environmentVariables.CI_COMPOSE_AUTOSCALING);
       input.rolloutBarrier = { revision: job.id, count: job.target };
       controller.environmentVariables.CI_COMPOSE_AUTOSCALING = JSON.stringify(input);
       job.total = 1 + job.steps.length; job.preflightDone = true; this.persist(job);
+    } else if (!job.masterVnicsCaptured && !job.originalDeleted) {
+      // Older checkpoints can capture live VNIC settings while the source still exists.
+      const source = await tagged(job.sourceMasterId);
+      if (source && live(source)) {
+        await snapshotMasterVnics();
+        this.persist(job);
+      }
     }
     if (job.bootstrap && !job.bootstrap.done) {
       this.progress(job, 'bootstrap', 'Creating a healthy peer before master replacement', job.bootstrap.name);

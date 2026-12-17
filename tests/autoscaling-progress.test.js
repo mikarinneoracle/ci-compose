@@ -21,6 +21,7 @@ function fixture(){
     bootstrap:{Modal:class {static getInstance(){return modal;}}},
     sessionStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
     buildOCIUrl:(url,params)=>`${url}?configId=${params.configId}`,loadContainerInstances:async()=>{reloads++;},
+    withModalWaitCursor:(open,...args)=>open(...args),
     setTimeout:fn=>timers.push(fn),setInterval:fn=>{intervals.push(fn);return intervals.length;},clearInterval:id=>cleared.push(id),
     showNotification:text=>assert.fail(text),fetch:async(url,options)=>{
       requests.push({url,method:options?.method||'GET'});
@@ -128,6 +129,37 @@ test('failed preflight offers scoped cancellation and removes stopped progress w
   assert.equal(vm.runInContext("jobForBalancer('master', 'group')", f.context), undefined);
   assert.equal(vm.runInContext("renderBalancerOperationBadge({status:'cancelled'})", f.context), '');
   assert.equal(notices.length, 1);
+});
+
+test('Archive failed update keeps refused jobs visible and removes archived rows immediately', async () => {
+  const f = fixture(); f.setStatus('failed'); await f.open(); await settle();
+  const progress = f.elements.get('loadBalancerOperationProgress');
+  const button = progress.querySelector('[data-archive-update]');
+  const panel = f.elements.get('deploymentLoadBalancerContent');
+  assert.equal(button.hidden, false);
+  assert.match(panel.innerHTML, /Update stopped/);
+  const fetch = f.context.fetch, notices = [];
+  let allowed = false;
+  f.context.showNotification = message => notices.push(message);
+  f.context.fetch = async (url, options) => {
+    if (!url.includes('/archive')) return fetch(url, options);
+    assert.equal(url, '/api/autoscaling/rolling-updates/job/archive?configId=selected');
+    assert.equal(options.method, 'POST');
+    return { ok: allowed, json: async () => allowed
+      ? { job: { ...f.job(), status: 'archived' } }
+      : { error: 'The load balancer still exists in OCI.' } };
+  };
+  await button.onclick({ currentTarget: button });
+  assert.match(progress.querySelector('[data-error]').textContent, /load balancer still exists/);
+  assert.match(panel.innerHTML, /Update stopped/);
+  allowed = true;
+  await button.onclick({ currentTarget: button });
+  assert.equal(f.elements.get('deploymentLoadBalancerCard').hidden, true);
+  assert.equal(panel.innerHTML, '');
+  assert.deepEqual(notices, ['Failed update archived.']);
+  f.context.staleJob = f.job();
+  vm.runInContext("renderRollingNotice(staleJob, 'selected')", f.context);
+  assert.equal(panel.innerHTML, '');
 });
 
 

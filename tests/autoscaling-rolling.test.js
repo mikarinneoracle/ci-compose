@@ -7,13 +7,14 @@ const path = require('node:path');
 const { RollingJobs } = require('../server/autoscaling/rolling-jobs');
 const { prepareMaster, GROUP_TAG, ROLE_TAG, CONTROL_TAG, OP_TAG } = require('../server/autoscaling/model');
 const { prepareMasterRedeploy } = require('../server/autoscaling/redeploy');
-function fixture(t, { children = 2, minimum = 2, scale = true, runtimeSource = false } = {}) {
+function fixture(t, { children = 2, minimum = 2, scale = true, runtimeSource = false,
+  vnics = [{ subnetId: 'private', purpose: 'PRIMARY' }] } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-compose-rolling-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let now = 1000, sequence = 0, blocked = false, loseResponse = false;
   const events = [], instances = new Map(), backends = new Map(), etags = new Map(), tokens = new Map();
   const app = { compartmentId: 'compartment', displayName: 'PHP 2', shape: 'CI.Standard.E4.Flex', shapeConfig: { ocpus: 1, memoryInGBs: 4 },
-    freeformTags: { app: '8080' }, volumes: [], vnics: [{ subnetId: 'private', purpose: 'PRIMARY' }],
+    freeformTags: { app: '8080' }, volumes: [], vnics,
     containers: [{ displayName: 'app', imageUrl: 'php:new', environmentVariables: { PRIVATE_TEST_VALUE: 'never-in-status' } }] };
   const master = { ...prepareMaster(app, { enabled: true, region: 'eu-frankfurt-1', compartmentId: app.compartmentId, scaleOutEnabled: scale,
     minReplicas: minimum, maxReplicas: 4, rollingUpdate: { drainSeconds: 5 }, startupTimeoutSeconds: 60,
@@ -191,6 +192,98 @@ test('lost master deletion response resumes with no second delete, stop or metad
   assert.equal(f.jobs.get(f.job.id, 'selected').status, 'complete');
   assert.equal(f.events.filter(e => e === 'delete:old-master').length, 1);
   assert.equal(f.events.some(e => e.startsWith('stop:')), false);
+});
+
+test('master VNIC security settings are checkpointed before drain and inherited after resume', async t => {
+  const f = fixture(t, { vnics: [{ subnetId: 'private', purpose: 'PRIMARY', isPublicIpAssigned: true },
+    { subnetId: 'storage', purpose: 'SECONDARY' }, { subnetId: 'new-storage', purpose: 'SECONDARY' }] });
+  const drain = f.adapter.drainBackend, remove = f.adapter.deleteGroupInstance;
+  const liveVnics = f.instances.get('old-master').vnics;
+  liveVnics.pop();
+  Object.assign(liveVnics[0], { nsgIds: ['manual-nsg'], skipSourceDestCheck: true, isPublicIpAssigned: false,
+    privateIp: '10.0.0.1', hostnameLabel: 'old-master' });
+  Object.assign(liveVnics[1], { nsgIds: ['storage-nsg'], skipSourceDestCheck: false, isPublicIpAssigned: false });
+  liveVnics.reverse();
+  const expected = [{ subnetId: 'private', purpose: 'PRIMARY', nsgIds: ['manual-nsg'],
+    skipSourceDestCheck: true, isPublicIpAssigned: false }, { subnetId: 'storage', purpose: 'SECONDARY',
+    nsgIds: ['storage-nsg'], skipSourceDestCheck: false, isPublicIpAssigned: false },
+    { subnetId: 'new-storage', purpose: 'SECONDARY' }];
+  const checkpoint = path.join(f.options.directory, `${f.job.id}.json`);
+  f.adapter.drainBackend = async (id, ip) => {
+    if (ip === '10.0.0.1') assert.deepEqual(JSON.parse(fs.readFileSync(checkpoint, 'utf8')).plan.details.vnics, expected);
+    await drain(id, ip);
+  };
+  f.adapter.deleteGroupInstance = async (id, role) => {
+    await remove(id, role);
+    if (id === 'old-master') throw new Error('Lost deletion response');
+  };
+  await f.jobs.run(f.job.id);
+  assert.match(f.jobs.get(f.job.id, 'selected').error, /Lost deletion response/);
+  f.adapter.deleteGroupInstance = remove;
+  const readTemplate = f.adapter.replacementTemplate;
+  f.adapter.replacementTemplate = async request => {
+    assert.notEqual(request.id, 'old-master');
+    return readTemplate(request);
+  };
+  const resumed = new RollingJobs(f.options);
+  resumed.retry(f.job.id, 'selected'); await resumed.run(f.job.id);
+  assert.equal(resumed.get(f.job.id, 'selected').status, 'complete');
+  const replacements = [...f.instances.values()].filter(instance => instance.id.startsWith('new-'));
+  assert.equal(replacements.length, 3);
+  assert.deepEqual(f.instances.get(resumed.get(f.job.id, 'selected').replacementId).vnics, expected);
+  for (const replacement of replacements.filter(instance => instance.freeformTags[ROLE_TAG] === 'child')) {
+    assert.deepEqual(replacement.vnics, expected.map(vnic => ({ ...vnic, isPublicIpAssigned: false })));
+  }
+});
+
+test('a failed source VNIC read stops rolling update before any resource changes', async t => {
+  const f = fixture(t, { children: 0 });
+  f.adapter.replacementTemplate = async () => { throw new Error('VNIC read denied'); };
+  await f.jobs.run(f.job.id);
+  const failed = f.jobs.get(f.job.id, 'selected');
+  assert.match(failed.error, /VNIC read denied/);
+  assert.equal(failed.canCancel, true);
+  assert.deepEqual(f.events, []);
+});
+
+test('archive verifies group removal in OCI and retains the failed checkpoint across restart', async t => {
+  const f = fixture(t);
+  const checkpoint = f.jobs.jobs.get(f.job.id);
+  Object.assign(checkpoint, { status: 'failed', phase: 'health', error: 'Backend health timeout', balancerId: 'lb' });
+  f.jobs.persist(checkpoint);
+  const archive = () => f.jobs.archive(f.job.id, 'selected');
+  await assert.rejects(f.jobs.archive(f.job.id, 'other-config'), { statusCode: 404 });
+  f.instances.get('old-master').lifecycleState = 'DELETING';
+  await assert.rejects(archive(), /Container Instances still exist/);
+  for (const instance of f.instances.values()) instance.lifecycleState = 'DELETED';
+  f.instances.get('old-master').freeformTags = {};
+  f.adapter.listInstances = async () => [];
+  f.instances.get('old-master').lifecycleState = 'FAILED';
+  await assert.rejects(archive(), /Container Instances still exist/);
+  f.instances.get('old-master').lifecycleState = 'DELETED';
+  f.adapter.findBalancer = async options => {
+    assert.equal(options.includeInactive, true);
+    return { lifecycleState: 'DELETING' };
+  };
+  await assert.rejects(archive(), /load balancer still exists/);
+  f.adapter.findBalancer = async () => undefined;
+  f.adapter.getBalancer = async id => { assert.equal(id, 'lb'); return { lifecycleState: 'FAILED' }; };
+  await assert.rejects(archive(), /load balancer still exists/);
+  f.adapter.getBalancer = async () => { throw Object.assign(new Error('Forbidden'), { statusCode: 403 }); };
+  await assert.rejects(archive(), { statusCode: 403 });
+  assert.equal(f.jobs.get(f.job.id, 'selected').status, 'failed');
+  f.adapter.getBalancer = async () => { throw Object.assign(new Error('Not found'), { statusCode: 404 }); };
+  const archived = await archive();
+  assert.equal(archived.status, 'archived');
+  assert.equal(archived.error, checkpoint.error);
+  assert.deepEqual(f.jobs.jobs.get(f.job.id).plan, checkpoint.plan);
+  assert.deepEqual(f.events, []);
+  const restarted = new RollingJobs(f.options);
+  assert.equal(restarted.get(f.job.id, 'selected').status, 'archived');
+  assert.equal(restarted.forGroup(f.settings.groupId), null);
+  assert.doesNotThrow(() => restarted.assertIdle('selected', f.settings.groupId));
+  assert.throws(() => restarted.retry(f.job.id, 'selected'), /Only a failed rolling update/);
+  assert.equal((await archive()).status, 'archived');
 });
 
 test('runtime bootstrap adopts an automatically created slot using the shared stable token', async t => {

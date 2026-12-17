@@ -17,6 +17,8 @@ When enabling LB/auto-scaling on an existing standalone deployment for the first
 3. Review the confirmation. Save applies the saved minimum, maximum, scale-out setting, scaling signal/probe, cooldown and drain time. Other existing LB/network/readiness settings are retained.
 4. Follow the compact clickable progress label beside the State badge in the **Load balancer** row while the main deployment list refreshes. Clicking the progress label opens the **Load Balancer Details** modal with an operation section containing progress, events, errors and Resume. Closing that modal or reloading the page does not stop the server job. There is no separate rolling-update popup.
 
+Before draining the master, CI Compose reads its VNICs from OCI and checkpoints the NSG associations, source/destination check and public IP assignment setting for interfaces that retain their role and subnet. Replacement replicas inherit the new master’s NSGs and keep private addressing. IP addresses and DNS names can change during replacement.
+
 | Configuration/change | Result |
 | --- | --- |
 | Minimum 2, maximum 2, scale-out OFF | Fixed two-instance service with a serving peer for replacement. |
@@ -143,6 +145,8 @@ Completed operation progress stays visible while its LB modal remains open. Afte
 ## Recovery before the first resource change, 2026-11-03
 
 A failed rolling update exposes **Cancel update** only when the version-2 checkpoint proves that read-only preflight has not completed and no bootstrap, replacement or completed step exists. Cancellation is selected-configuration scoped, persists as a terminal `cancelled` checkpoint, and releases the group for a new reviewed operation. It never changes OCI resources. Running operations, group deletion/detachment, and failures after preflight cannot be cancelled; use Resume for those operations.
+
+After the group's Container Instances and LB/NLB have been deleted in OCI, open **Update stopped** and select **Archive failed update**. CI Compose verifies deletion in the selected OCI scope using read-only requests, saves the job as `archived` with its original diagnostics, and immediately removes the stopped entry from the LB list.
 
 If initial LB creation failed (for example a public LB using a private subnet), a rolling update can fail its active-LB preflight without changing any resources. Cancel that attempt, remove the saved LB/auto-scaling configuration, and use master **Edit → Save**. The existing detach workflow creates an ACTIVE standalone replacement first, then removes the controller/master and replicas; when no LB exists it skips backend registration and LB deletion. Configuration removal is shown as pending application on the configuration card. This recovery does not require creating an LB first. No deployment is changed just by cancelling or editing the configuration card.
 

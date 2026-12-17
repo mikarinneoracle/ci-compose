@@ -22,13 +22,13 @@
             <div class="collapse navbar-collapse" id="navbarNav">
                 <ul class="navbar-nav ms-auto">
                     <li class="nav-item">
-                        <button class="nav-link btn btn-link text-white text-decoration-none" onclick="showConfigModal()">Configuration</button>
+                        <button class="nav-link btn btn-link text-white text-decoration-none" onclick="withModalWaitCursor(showConfigModal)">Configuration</button>
                     </li>
                     <li class="nav-item">
-                        <button class="nav-link btn btn-link text-white text-decoration-none" onclick="showPoliciesSetupModal()">Policies Setup</button>
+                        <button class="nav-link btn btn-link text-white text-decoration-none" onclick="withModalWaitCursor(showPoliciesSetupModal)">Policies Setup</button>
                     </li>
                     <li class="nav-item">
-                        <button class="nav-link btn btn-link text-white text-decoration-none" onclick="showSidecarGalleryModal()">Sidecar Gallery</button>
+                        <button class="nav-link btn btn-link text-white text-decoration-none" onclick="withModalWaitCursor(showSidecarGalleryModal)">Sidecar Gallery</button>
                     </li>
                     <li class="nav-item">
                         <a class="nav-link text-white text-decoration-none" href="/labs.html" target="_blank" rel="noopener noreferrer">Labs</a>
@@ -64,10 +64,10 @@
                                             Show Deleted
                                         </label>
                                     </div>
-                                <button class="btn btn-dark btn-sm" onclick="showImportDockerComposeModal()">
+                                <button class="btn btn-dark btn-sm" onclick="withModalWaitCursor(showImportDockerComposeModal)">
                                     <i class="bi bi-upload"></i> Import Compose
                                 </button>
-                                <button class="btn btn-dark btn-sm" onclick="showCreateContainerInstanceModal()">
+                                <button class="btn btn-dark btn-sm" onclick="withModalWaitCursor(showCreateContainerInstanceModal)">
                                     + Create
                                 </button>
                                 </div>
@@ -94,7 +94,7 @@
                         <div class="card shadow mb-4 resource-card" id="autoscalingCard">
                             <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
                                 <h3 class="mb-0 fs-5"><i class="bi bi-arrows-angle-expand"></i> LB and Auto Scaling</h3>
-                                <div class="d-flex align-items-center gap-1"><button type="button" id="autoscalingAddButton" class="btn btn-dark btn-sm" onclick="showAutoscalingSettings()">+ Add</button><button type="button" class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize Auto-scaling" onclick="toggleResourceCard('autoscalingCard')"><i class="bi bi-dash-lg" aria-hidden="true"></i></button></div>
+                                <div class="d-flex align-items-center gap-1"><button type="button" id="autoscalingAddButton" class="btn btn-dark btn-sm" onclick="withModalWaitCursor(showAutoscalingSettings)">+ Add</button><button type="button" class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize Auto-scaling" onclick="toggleResourceCard('autoscalingCard')"><i class="bi bi-dash-lg" aria-hidden="true"></i></button></div>
                             </div>
                             <div class="card-body" id="autoscalingCardContent"><p class="text-muted mb-0">Not configured</p></div>
                             <div class="card-footer bg-light"><small class="text-muted">Automate LB/NLB setup with or without replica scaling. Controller runs in the master only.</small></div>
@@ -104,7 +104,7 @@
                             <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
                                 <h3 class="mb-0 fs-5"><i class="bi bi-signpost-split"></i> OCI API Gateway</h3>
                                 <div class="d-flex align-items-center gap-1">
-                                    <button type="button" id="apiGatewayEditButton" class="btn btn-dark btn-sm" onclick="showApiGatewaySettings()">+ Add</button>
+                                    <button type="button" id="apiGatewayEditButton" class="btn btn-dark btn-sm" onclick="withModalWaitCursor(showApiGatewaySettings)">+ Add</button>
                                     <button type="button" class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize OCI API Gateway" title="Minimize" onclick="toggleResourceCard('apiGatewayCard')">
                                         <i class="bi bi-dash-lg" aria-hidden="true"></i>
                                     </button>
@@ -177,7 +177,7 @@
                             <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
                                 <h3 class="mb-0"><i class="bi bi-folder2-open"></i> File Systems</h3>
                                 <div class="d-flex align-items-center gap-1">
-                                    <button class="btn btn-dark btn-sm resource-card-add" onclick="addFileStorageToTable()">
+                                    <button class="btn btn-dark btn-sm resource-card-add" onclick="withModalWaitCursor(addFileStorageToTable)">
                                         + Add File System
                                     </button>
                                     <button type="button" class="btn btn-dark btn-sm resource-card-toggle" aria-label="Minimize File Systems" title="Minimize" onclick="toggleResourceCard('fileStoragesCard')">
@@ -268,6 +268,7 @@
                                         <p class="text-warning" data-error role="status"></p><ol class="small" data-events style="max-height:240px;overflow:auto"></ol>
                                         <button type="button" class="btn btn-warning" data-resume hidden>Resume update</button>
                                         <button type="button" class="btn btn-secondary" data-cancel-update hidden>Cancel update</button>
+                                        <button type="button" class="btn btn-secondary" data-archive-update hidden>Archive failed update</button>
                                         <p class="small text-muted mt-3 mb-0">Closing this window does not stop the operation. Deployment status continues to refresh on the main page.</p>
                                     </section>
                                     <div id="loadBalancerDetails"></div>
@@ -391,7 +392,7 @@
                                                         <button type="button" class="btn btn-info btn-sm me-2" onclick="addContainerToTable()">
                                                             + Add Container
                                                         </button>
-                                                        <button type="button" class="btn btn-secondary btn-sm" onclick="showAddSidecarModal()">
+                                                        <button type="button" class="btn btn-secondary btn-sm" onclick="withModalWaitCursor(showAddSidecarModal)">
                                                             + Add Sidecar
                                                         </button>
                                                     </div>
@@ -446,7 +447,7 @@
                                             <div class="mb-4">
                                                 <div class="d-flex justify-content-between align-items-center mb-3">
                                                     <h5 class="mb-0">File Systems</h5>
-                                                    <button type="button" class="btn btn-success btn-sm" onclick="addFileStorageToTable()">
+                                                    <button type="button" class="btn btn-success btn-sm" onclick="withModalWaitCursor(addFileStorageToTable)">
                                                         + Add File System
                                                     </button>
                                                 </div>
@@ -472,7 +473,7 @@
                                     </div>
                                     <div class="modal-footer">
                                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                                        <button type="button" class="btn btn-primary" onclick="showCISummaryModal()"><i class="bi bi-arrow-right"></i> Next</button>
+                                        <button type="button" class="btn btn-primary" onclick="withModalWaitCursor(showCISummaryModal)"><i class="bi bi-arrow-right"></i> Next</button>
                                     </div>
                                 </div>
                             </div>

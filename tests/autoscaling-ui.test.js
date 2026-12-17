@@ -16,6 +16,7 @@ test('live LB panel survives a newer list poll and stays separate from saved con
     URL, configurationState: { id: 'selected' }, getConfiguration: () => configuration,
     configurationResources: { PHP: { autoscaling: { enabled: true, scaleOutEnabled: true, maxReplicas: 1, loadBalancer: { type: 'lb', backendPort: 8080 } } } },
     document: { getElementById: id => panels[id] }, escapeHtml: value => String(value),
+    withModalWaitCursor: (open, ...args) => open(...args),
     buildOCIUrl: path => path, fetch: () => new Promise(resolve => { finish = resolve; })
   });
   vm.runInContext(fs.readFileSync(require.resolve('../public/js/autoscaling'), 'utf8'), context);

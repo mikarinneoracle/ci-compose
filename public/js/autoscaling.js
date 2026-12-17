@@ -1,6 +1,6 @@
 // Master-only autoscaling controls. No OCI credentials or application secrets are stored here.
 let reviewedAutoscaling = null;
-const rollingJobFinished = job => ['complete', 'cancelled'].includes(job?.status);
+const rollingJobFinished = job => ['complete', 'cancelled', 'archived'].includes(job?.status);
 let deploymentBalancers = { scope: '', entries: new Map() };
 let recoveredAutoscaling = { scope: '', masterId: null, settings: null };
 function autoscalingCardSettings() {
@@ -94,8 +94,8 @@ function renderDeploymentBalancers() {
                 if (!['Enter', ' '].includes(event.key)) return;
                 event.preventDefault();
             }
-            if (row.dataset.balancerJob) void showRollingUpdateProgress(decodeURIComponent(row.dataset.balancerJob), configurationState.id);
-            else void showLoadBalancerDetails(decodeURIComponent(row.dataset.balancerMaster));
+            if (row.dataset.balancerJob) void withModalWaitCursor(showRollingUpdateProgress, decodeURIComponent(row.dataset.balancerJob), configurationState.id);
+            else void withModalWaitCursor(showLoadBalancerDetails, decodeURIComponent(row.dataset.balancerMaster));
         };
         row.addEventListener('click', open);
         row.addEventListener('keydown', open);
@@ -385,7 +385,7 @@ function renderAutoscalingCard() {
         add.title = settings?.enabled ? 'Already configured. Use the pencil button to edit.' : 'Add auto-scaling configuration';
     }
     const labels = `<div class="d-flex flex-wrap gap-2"><span class="badge bg-success">LB enabled</span><span class="badge bg-${settings?.scaleOutEnabled ? 'success' : 'warning text-dark'}">Auto-scaling ${settings?.scaleOutEnabled ? 'ON' : 'OFF'}</span></div>`;
-    panel.innerHTML = settings?.enabled ? `<div class="d-flex justify-content-between align-items-start gap-2"><div id="autoscalingCardStatusLabels">${labels}</div><div class="d-flex gap-1 flex-shrink-0"><button type="button" class="btn btn-success btn-sm" onclick="showAutoscalingSettings()" title="Edit auto-scaling configuration" aria-label="Edit auto-scaling configuration"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="btn btn-danger btn-sm" onclick="deleteAutoscalingConfiguration()" ${!configurationResources[getConfiguration().projectName]?.autoscaling ? 'disabled' : ''} title="Delete saved auto-scaling configuration" aria-label="Delete auto-scaling configuration"><i class="bi bi-trash" aria-hidden="true"></i></button></div></div>` : configurationResources[getConfiguration().projectName]?.removeAutoscaling
+    panel.innerHTML = settings?.enabled ? `<div class="d-flex justify-content-between align-items-start gap-2"><div id="autoscalingCardStatusLabels">${labels}</div><div class="d-flex gap-1 flex-shrink-0"><button type="button" class="btn btn-success btn-sm" onclick="withModalWaitCursor(showAutoscalingSettings)" title="Edit auto-scaling configuration" aria-label="Edit auto-scaling configuration"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="btn btn-danger btn-sm" onclick="deleteAutoscalingConfiguration()" ${!configurationResources[getConfiguration().projectName]?.autoscaling ? 'disabled' : ''} title="Delete saved auto-scaling configuration" aria-label="Delete auto-scaling configuration"><i class="bi bi-trash" aria-hidden="true"></i></button></div></div>` : configurationResources[getConfiguration().projectName]?.removeAutoscaling
         ? '<p class="text-muted mb-0">Configuration removed. Apply with master Edit → Save.</p>'
         : '<p class="text-muted mb-0">Not configured</p>';
     renderDeploymentBalancers();
@@ -532,7 +532,11 @@ const rollingMonitors = new Map();
 const rollingJobViews = new Map();
 let rollingNoticeChecked = { scope: null, at: 0 };
 function rememberRollingJob(job, configId, scope = autoscalingCardLinkScope()) {
-    if (job && configId === configurationState.id && scope === autoscalingCardLinkScope()) rollingJobViews.set(`${configId}:${job.id}`, { job, configId, scope });
+    if (!job || configId !== configurationState.id || scope !== autoscalingCardLinkScope()) return false;
+    const key = `${configId}:${job.id}`;
+    if (rollingJobViews.get(key)?.job.status === 'archived' && job.status !== 'archived') return false;
+    rollingJobViews.set(key, { job, configId, scope });
+    return true;
 }
 function currentRollingJobs() {
     const scope = autoscalingCardLinkScope();
@@ -543,9 +547,13 @@ function jobForBalancer(instanceId, groupId) {
     return currentRollingJobs().find(job => !rollingJobFinished(job) && (groupId && job.groupId === groupId || job.sourceMasterId === instanceId || job.replacementId === instanceId));
 }
 function renderRollingProgress(job, configId = configurationState.id, scope = autoscalingCardLinkScope()) {
-    rememberRollingJob(job, configId, scope);
+    if (!rememberRollingJob(job, configId, scope)) return;
     const context = loadBalancerModalContext;
     if (!context || context.configId !== configId || context.scope !== scope || scope !== autoscalingCardLinkScope()) return;
+    if (job.status === 'archived') {
+        if (context.job?.id === job.id) closeLoadBalancerDetails();
+        return;
+    }
     if (!context.job && rollingJobFinished(job)) return;
     if (context.job?.id !== job.id) {
         const related = context.groupId && context.groupId === job.groupId || job.sourceMasterId === context.instanceId || job.replacementId === context.instanceId;
@@ -598,6 +606,20 @@ function renderRollingProgress(job, configId = configurationState.id, scope = au
         } catch (error) { if (loadBalancerModalContext === context) panel.querySelector('[data-error]').textContent = error.message; }
         finally { event.target.disabled = false; }
     };
+    const archive = panel.querySelector('[data-archive-update]');
+    archive.hidden = job.status !== 'failed' || (job.kind !== 'rolling' && Boolean(job.kind));
+    archive.onclick = async event => {
+        if (loadBalancerModalContext !== context || context.scope !== autoscalingCardLinkScope()) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            const response = await fetch(buildOCIUrl(`/api/autoscaling/rolling-updates/${encodeURIComponent(job.id)}/archive`, { configId }), { method: 'POST' });
+            const result = await response.json(); if (!response.ok) throw new Error(result.error);
+            renderRollingProgress(result.job, configId, scope); renderRollingNotice(result.job, configId, scope);
+            if (scope === autoscalingCardLinkScope()) showNotification('Failed update archived.', 'success');
+        } catch (error) { if (loadBalancerModalContext === context) panel.querySelector('[data-error]').textContent = error.message; }
+        finally { button.disabled = false; }
+    };
     panel.querySelector('[data-events]').replaceChildren(...(job.events || []).map(event => {
         const item = document.createElement('li'); item.textContent = `${new Date(event.at).toLocaleTimeString()} · ${event.message}`; return item;
     }));
@@ -614,8 +636,13 @@ function renderBalancerOperationBadge(job) {
 }
 function renderRollingNotice(job, configId, scope = autoscalingCardLinkScope()) {
     if (configurationState.id !== configId || scope !== autoscalingCardLinkScope()) return;
-    rememberRollingJob(job, configId, scope); renderDeploymentBalancers();
-
+    rememberRollingJob(job, configId, scope);
+    if (job?.status === 'archived' && deploymentBalancers.scope === scope) {
+        for (const [id, entry] of deploymentBalancers.entries) {
+            if (entry.groupId === job.groupId || id === job.sourceMasterId || id === job.replacementId) deploymentBalancers.entries.delete(id);
+        }
+    }
+    renderDeploymentBalancers();
 }
 // Starting an operation updates status in the background; only a row click opens the LB modal.
 function trackRollingUpdate(jobId, configId, job = null) {
@@ -670,7 +697,7 @@ async function showRollingUpdateProgress(jobId, configId) {
         const response = await fetch(buildOCIUrl(`/api/autoscaling/rolling-updates/${encodeURIComponent(jobId)}`, { configId }));
         const result = await response.json(); if (!response.ok) throw new Error(result.error);
         if (sequence !== loadBalancerOpenSequence || scope !== autoscalingCardLinkScope() || configId !== configurationState.id) return;
-        rememberRollingJob(result.job, configId, scope);
+        if (!rememberRollingJob(result.job, configId, scope) || result.job.status === 'archived') return;
         const parent = document.getElementById('containerInstanceModal'), modal = parent && bootstrap.Modal.getInstance(parent);
         if (modal && parent.classList.contains('show')) await new Promise(resolve => { parent.addEventListener('hidden.bs.modal', resolve, { once: true }); modal.hide(); });
         if (sequence !== loadBalancerOpenSequence || scope !== autoscalingCardLinkScope()) return;
