@@ -219,6 +219,22 @@ class OciAdapter {
       throw new Error('LB listener/backend set does not match the configured application protocol');
     }
   }
+  backendAddress(id) {
+    const config = this.settings.loadBalancer;
+    return { backendSetName: config.backendSetName,
+      ...(config.type === 'nlb' ? { networkLoadBalancerId: id } : { loadBalancerId: id }) };
+  }
+  async readBackendSet(id) {
+    const { backendSet } = await this.balancer.getBackendSet(this.backendAddress(id));
+    if (!backendSet) throw new Error('Configured backend set was not found');
+    const health = backendSet.healthChecker;
+    const expected = this.settings.health;
+    if (health && (health.protocol !== 'HTTP' || health.urlPath !== expected.path ||
+      (health.port || this.settings.loadBalancer.backendPort) !== expected.port || (health.returnCode || 200) !== expected.status)) {
+      throw new Error('Existing LB health policy does not match the approved HTTP readiness configuration');
+    }
+    return backendSet;
+  }
   async backendStatus(id, ip) {
     const config = this.settings.loadBalancer;
     const address = { backendSetName: config.backendSetName,
@@ -269,17 +285,8 @@ class OciAdapter {
   }
   async register(id, ip) {
     const config = this.settings.loadBalancer;
-    const address = { backendSetName: config.backendSetName,
-      ...(config.type === 'nlb' ? { networkLoadBalancerId: id } : { loadBalancerId: id }) };
-    const response = await this.balancer.getBackendSet(address);
-    const set = response.backendSet;
-    if (!set) throw new Error('Configured backend set was not found');
-    const health = set.healthChecker;
-    const expected = this.settings.health;
-    if (health && (health.protocol !== 'HTTP' || health.urlPath !== expected.path ||
-      (health.port || config.backendPort) !== expected.port || (health.returnCode || 200) !== expected.status)) {
-      throw new Error('Existing LB health policy does not match the approved HTTP readiness configuration');
-    }
+    const address = this.backendAddress(id);
+    const set = await this.readBackendSet(id);
     const backend = set.backends?.find(b => b.ipAddress === ip && b.port === config.backendPort);
     if (backend && (backend.drain || backend.isDrain || backend.offline || backend.isOffline)) return false;
     if (!backend) {

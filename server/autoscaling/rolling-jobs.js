@@ -2,16 +2,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { GROUP_TAG, ROLE_TAG, OP_TAG, CONTROL_TAG, ENDPOINT_TAG, childFromMaster, nextName, sanitizeCreateSecurityContexts, prepareMaster, isController } = require('./model');
+const { GROUP_TAG, ROLE_TAG, OP_TAG, CONTROL_TAG, ENDPOINT_TAG, REVISION_TAG, childFromMaster, nextName, sanitizeCreateSecurityContexts, prepareMaster, isController } = require('./model');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const { operationToken } = require('./runtime-state');
 const { executeOperation } = require('./group-operations');
+const { imageContainer, inspectRolloutGroup } = require('./image-rollout');
+const { MAINTENANCE_TAG, paused, requested } = require('./maintenance');
+const { matchesName } = require('../../public/js/project-instances');
 function conflict(message) { const error = new Error(message); error.statusCode = 409; throw error; }
 const live = instance => !['DELETED', 'DELETING'].includes(instance.lifecycleState);
 const finished = job => ['complete', 'cancelled', 'archived'].includes(job.status);
 // Rolling preflight only reads OCI. Its persisted completion precedes every cloud write.
 const canCancel = job => job.version === 2 && job.status === 'failed' && (
-  !job.kind && !job.preflightDone && !job.originalDeleted && !job.replacementId && !job.bootstrap && !job.completed ||
+  !job.kind && !job.originalDeleted && !job.replacementId && !job.bootstrap && !job.completed &&
+    (job.imageRollout ? !job.imageRolloutMaintenanceRequested && !job.imageRolloutDrainStarted : !job.preflightDone) ||
   job.kind === 'restart' && job.restartMode === 'rolling' && !job.releaseRequested &&
     !Object.values(job.restartSteps || {}).some(step => step.drainRequested || step.stopRequested || step.startRequested || step.done));
 
@@ -61,7 +65,18 @@ class RollingJobs {
     const found = [...this.jobs.values()].find(job => job.plan.settings.groupId === groupId && !finished(job));
     if (found) { const error = new Error('A rolling update owns this group. Open its progress dialog and resume it if needed.'); error.statusCode = 409; error.jobId = found.id; throw error; }
   }
-  start(plan, { configId, requestConfig, apiGateway }) {
+  pendingImageRollout(configuration, groupId, target) {
+    const job = [...this.jobs.values()].find(item => item.plan.settings.groupId === groupId && !finished(item));
+    if (!job) return null;
+    const config = configuration.config;
+    if (job.configId !== configuration.id || job.plan.settings.region !== config.region ||
+      job.plan.settings.compartmentId !== config.compartmentId || !matchesName({ displayName: job.deploymentName }, config.projectName || configuration.name)) {
+      throw Object.assign(new Error('Group not found in the selected configuration'), { statusCode: 404 });
+    }
+    if (job.status === 'running' && job.imageRollout?.container === target.container && job.imageRollout.digest === target.digest) return this.public(job);
+    this.assertIdle(configuration.id, groupId);
+  }
+  start(plan, { configId, requestConfig, apiGateway, imageRollout, steps }) {
     this.assertIdle(configId, plan.settings.groupId);
     const { client, ...serializable } = plan;
     const id = randomUUID();
@@ -69,13 +84,23 @@ class RollingJobs {
     app.containers = app.containers.filter(container => !isController(container));
     serializable.settings = { ...serializable.settings, stateMode: 'runtime', revisionId: id };
     serializable.details = prepareMaster(app, serializable.settings, { groupId: serializable.settings.groupId,
-      region: serializable.settings.region, stateMode: 'runtime', revisionId: id });
+      region: serializable.settings.region, stateMode: 'runtime', revisionId: id, preserveContainerTags: Boolean(imageRollout) });
     serializable.details.freeformTags[OP_TAG] = serializable.operation.t;
-    serializable.details.containers.forEach(container => { container.freeformTags = { ...serializable.details.freeformTags }; });
+    serializable.details.containers.forEach(container => {
+      container.freeformTags = { ...container.freeformTags, ...serializable.details.freeformTags };
+      if (Object.keys(container.freeformTags).length > 10) conflict('Container tags exceed the OCI limit in the planned replacement');
+    });
     const job = { version: 2, id, configId, requestConfig, apiGateway, plan: serializable, sourceMasterId: plan.master.id,
       deploymentName: plan.master.displayName,
       sourceRevision: plan.settings.revisionId, sourceStateMode: plan.settings.stateMode,
       status: 'running', phase: 'preflight', message: 'Checking group and backend health', createdAt: this.clock(), completed: 0, total: 1, events: [] };
+    if (imageRollout) {
+      for (const step of steps) for (const body of [step.details, ...step.details.containers]) {
+        body.freeformTags[REVISION_TAG] = id;
+        if (Object.keys(body.freeformTags).length > 10) conflict('Replica tags exceed the OCI limit in the planned replacement');
+      }
+      Object.assign(job, { imageRollout, steps, balancerId: imageRollout.balancerId, total: 1 + steps.length });
+    }
     this.persist(job); this.schedule(() => this.run(id)); return this.public(job);
   }
   startOperation(context, kind, summary, details) {
@@ -110,7 +135,9 @@ class RollingJobs {
     if (job.kind === 'restart') return this.cancelRestart(job);
     job.status = 'cancelled'; job.phase = 'cancelled'; delete job.error;
     job.message = 'Update cancelled before any resource changes. Review the configuration, then use master Edit → Save.';
-    job.plan.details = null; this.persist(job); return this.public(job);
+    job.plan.details = null;
+    if (job.imageRollout) job.steps.forEach(step => { delete step.details; });
+    this.persist(job); return this.public(job);
   }
   async archive(id, configId) {
     const job = this.jobs.get(id); this.get(id, configId);
@@ -171,15 +198,77 @@ class RollingJobs {
   async run(id) {
     if (this.running.has(id) || this.jobs.get(id)?.status !== 'running') return;
     this.running.add(id); const job = this.jobs.get(id);
-    try { const context = await this.createContext(job); await (job.kind ? executeOperation(this, job, context) : this.execute(job, context)); }
+    let context;
+    try { context = await this.createContext(job); await (job.kind ? executeOperation(this, job, context) : this.execute(job, context)); }
     catch (error) {
       job.status = 'failed'; job.error = error.statusCode ? `OCI or validation error ${error.statusCode}: ${error.message}` : error.message;
+      if (context && job.imageRolloutMaintenanceRequested && !job.imageRolloutDrainStarted) {
+        try {
+          const balancer = await context.adapter.getBalancer(job.balancerId);
+          if ([requested(job.id), paused(job.id)].includes(balancer.freeformTags?.[MAINTENANCE_TAG])) await context.adapter.maintenance(job.balancerId, job.id, 'end');
+          job.imageRolloutMaintenanceRequested = false;
+        } catch (releaseError) { job.error = `${job.error}. Could not release controller maintenance: ${releaseError.message}`; }
+      }
       job.error = job.error.slice(0, 1500); job.message = job.kind ? 'Operation stopped. Review the error, then Resume the same operation.' : 'Update stopped. Correct the problem, then Resume. Later replicas remain unchanged.';
       this.persist(job);
     } finally { this.running.delete(id); }
   }
+  async checkImageRolloutCohort(job, adapter) {
+    const view = await inspectRolloutGroup(adapter, job.plan.settings, job.balancerId);
+    const ids = new Set([job.sourceMasterId, ...job.steps.map(step => step.oldId)]);
+    if (view.master.id !== job.sourceMasterId || view.members.length !== ids.size || view.members.some(member => !ids.has(member.id))) {
+      conflict('Group membership changed after the image rollout was prepared');
+    }
+    if (view.healthy < 2) conflict('Image rollout requires at least two healthy LB backends');
+    return view;
+  }
+  savePreflight(job, target, steps, bootstrap) {
+    Object.assign(job, { target, steps, bootstrap });
+    const controller = job.plan.details.containers.find(isController);
+    const input = JSON.parse(controller.environmentVariables.CI_COMPOSE_AUTOSCALING);
+    input.rolloutBarrier = { revision: job.id, count: target };
+    controller.environmentVariables.CI_COMPOSE_AUTOSCALING = JSON.stringify(input);
+    job.total = 1 + steps.length; job.preflightDone = true; this.persist(job);
+  }
+  async imageRolloutPaused(job, adapter) {
+    const balancer = await adapter.getBalancer(job.balancerId);
+    return balancer.id === job.balancerId && balancer.lifecycleState === 'ACTIVE' && balancer.compartmentId === job.plan.settings.compartmentId &&
+      balancer.freeformTags?.[GROUP_TAG] === job.plan.settings.groupId && balancer.freeformTags[MAINTENANCE_TAG] === paused(job.id);
+  }
+  async pauseForImageRollout(job, adapter) {
+    if (job.imageRolloutDrainStarted) {
+      if (!await this.imageRolloutPaused(job, adapter)) conflict('Image rollout no longer owns load balancer maintenance');
+      return;
+    }
+    await this.checkImageRolloutCohort(job, adapter);
+    job.imageRolloutMaintenanceRequested = true;
+    this.progress(job, 'pausing', 'Pausing automatic scaling for image rollout');
+    await adapter.maintenance(job.balancerId, job.id, 'begin');
+    await this.wait(job, 'Controller maintenance acknowledgement', () => this.imageRolloutPaused(job, adapter));
+    // The controller can finish a scale-out tick before acknowledging the pause.
+    await this.checkImageRolloutCohort(job, adapter);
+  }
+  async finishImageRollout(job, adapter) {
+    await adapter.maintenance(job.balancerId, job.id, 'end');
+    await this.wait(job, 'Image rollout maintenance release', async () => {
+      const balancer = await adapter.getBalancer(job.balancerId);
+      if (balancer.id !== job.balancerId || balancer.compartmentId !== job.plan.settings.compartmentId ||
+        balancer.freeformTags?.[GROUP_TAG] !== job.plan.settings.groupId) conflict('Rollout load balancer ownership changed');
+      return balancer.lifecycleState === 'ACTIVE' && !balancer.freeformTags[MAINTENANCE_TAG];
+    });
+    this.complete(job);
+  }
+  complete(job) {
+    job.status = 'complete'; job.completed = job.total; job.message = 'Rolling update complete. All planned backends are healthy.';
+    job.phase = 'complete'; job.current = null;
+    // Erase application payloads after success and retain diagnostic metadata.
+    job.plan.details = null; job.plan.master = null;
+    job.steps.forEach(step => { delete step.details; }); if (job.bootstrap) delete job.bootstrap.details;
+    this.persist(job);
+  }
   async execute(job, { adapter, client }) {
     const settings = job.plan.settings;
+    if (job.imageRolloutReleaseRequested) return this.finishImageRollout(job, adapter);
     const tagged = async id => {
       try { return (await adapter.getTaggedInstance(id)).instance; }
       catch (error) { if (error.statusCode === 404) return null; throw error; }
@@ -216,13 +305,25 @@ class RollingJobs {
       if (['FAILED', 'DELETED', 'DELETING', 'INACTIVE'].includes(instance.lifecycleState)) throw new Error('Replacement is not running; inspect its container logs before resuming');
       if (instance.lifecycleState !== 'ACTIVE') return false;
       const ip = await endpoint(instance); if (!ip) return false;
+      if (job.imageRollout) {
+        const containers = await adapter.containers(await adapter.getInstance(id));
+        if (imageContainer(containers, job.imageRollout.container).imageUrl !== job.imageRollout.imageUrl) conflict('A replacement backend does not use the requested image digest');
+      }
       return await adapter.register(job.balancerId, ip) ? instance : false;
     });
     const drain = async (id, step, requirePeer = true) => {
       if (requirePeer && !await serving(id)) conflict('No other healthy backend is available. No further instance was stopped or deleted');
       const instance = await tagged(id); if (!instance || !live(instance)) return;
       this.owned(job, instance, ['master', 'retired', 'child']);
-      const ip = await endpoint(instance); if (!ip) return;
+      const ip = await endpoint(instance);
+      if (!ip) {
+        if (job.imageRollout) conflict('Could not verify the old backend IP before removal');
+        return;
+      }
+      if (job.imageRollout) {
+        if (!await this.imageRolloutPaused(job, adapter)) conflict('Image rollout no longer owns load balancer maintenance');
+        job.imageRolloutDrainStarted = true;
+      }
       this.progress(job, 'draining', `Draining ${step.name}`, step.name);
       await adapter.drainBackend(job.balancerId, ip);
       await this.wait(job, 'Backend drain configuration', async () => ['DRAINING', 'NOT_REGISTERED'].includes(await adapter.backendStatus(job.balancerId, ip)));
@@ -276,7 +377,11 @@ class RollingJobs {
       this.progress(job, 'health', `Waiting for backend health: ${step.name}`, step.name);
       await healthy(step.newId); step.done = true; if (count) job.completed++; this.persist(job);
     };
-    if (!job.preflightDone) {
+    if (job.imageRollout && !job.preflightDone) {
+      const { balancer } = await this.checkImageRolloutCohort(job, adapter);
+      if (balancer.freeformTags?.[MAINTENANCE_TAG]) conflict('Another operation owns load balancer maintenance');
+      this.savePreflight(job, job.steps.length + 1, job.steps);
+    } else if (!job.preflightDone) {
       const members = (await adapter.listInstances()).filter(i => i.freeformTags?.[GROUP_TAG] === settings.groupId && i.lifecycleState !== 'DELETED');
       if (members.some(i => !['master', 'child'].includes(i.freeformTags?.[ROLE_TAG]))) conflict('Another group operation is pending');
       if (members.filter(i => i.freeformTags[ROLE_TAG] === 'master').length !== 1 || !members.some(i => i.id === job.sourceMasterId)) conflict('Group membership changed before rolling update');
@@ -304,13 +409,8 @@ class RollingJobs {
         steps.push({ name, token: randomUUID() });
       }
       if (!job.masterVnicsCaptured) await snapshotMasterVnics();
-      Object.assign(job, { target, steps, bootstrap });
-      const controller = job.plan.details.containers.find(isController);
-      const input = JSON.parse(controller.environmentVariables.CI_COMPOSE_AUTOSCALING);
-      input.rolloutBarrier = { revision: job.id, count: job.target };
-      controller.environmentVariables.CI_COMPOSE_AUTOSCALING = JSON.stringify(input);
-      job.total = 1 + job.steps.length; job.preflightDone = true; this.persist(job);
-    } else if (!job.masterVnicsCaptured && !job.originalDeleted) {
+      this.savePreflight(job, target, steps, bootstrap);
+    } else if (!job.imageRollout && !job.masterVnicsCaptured && !job.originalDeleted) {
       // Older checkpoints can capture live VNIC settings while the source still exists.
       const source = await tagged(job.sourceMasterId);
       if (source && live(source)) {
@@ -318,6 +418,7 @@ class RollingJobs {
         this.persist(job);
       }
     }
+    if (job.imageRollout) await this.pauseForImageRollout(job, adapter);
     if (job.bootstrap && !job.bootstrap.done) {
       this.progress(job, 'bootstrap', 'Creating a healthy peer before master replacement', job.bootstrap.name);
       await childStep(job.bootstrap, job.sourceMasterId, false);
@@ -362,13 +463,23 @@ class RollingJobs {
       await adapter.sealRevision(job.balancerId, job.id);
       job.revisionSealed = true; this.persist(job);
     }
-    await this.afterDeployment(job);
-    job.status = 'complete'; job.completed = job.total; job.message = 'Rolling update complete. All planned backends are healthy.';
-    job.phase = 'complete'; job.current = null;
-    // Erase application payloads after success; retain only safe progress metadata.
-    job.plan.details = null; job.plan.master = null;
-    job.steps.forEach(step => { delete step.details; }); if (job.bootstrap) delete job.bootstrap.details;
-    this.persist(job);
+    if (!job.imageRollout || !job.imageRolloutGatewayDone) {
+      await this.afterDeployment(job);
+      if (job.imageRollout) { job.imageRolloutGatewayDone = true; this.persist(job); }
+    }
+    if (job.imageRollout) {
+      const view = await inspectRolloutGroup(adapter, settings, job.balancerId);
+      const expectedIds = new Set([job.replacementId, ...job.steps.map(step => step.newId)]);
+      if (view.healthy !== job.target || view.members.length !== job.target || view.members.some(member => !expectedIds.has(member.id))) {
+        conflict('Final image rollout membership or backend health does not match the update plan');
+      }
+      const images = await Promise.all(view.members.map(async member => imageContainer(await adapter.containers(await adapter.getInstance(member.id)), job.imageRollout.container).imageUrl));
+      if (images.some(image => image !== job.imageRollout.imageUrl)) conflict('Final LB backends do not all use the requested image digest');
+      job.imageRolloutReleaseRequested = true;
+      this.persist(job);
+      return this.finishImageRollout(job, adapter);
+    }
+    this.complete(job);
   }
 }
 module.exports = { RollingJobs };

@@ -127,6 +127,7 @@ All routes require the selected `configId`. Status contains no application templ
 
 | Method | Route | Purpose |
 | --- | --- | --- |
+| POST | `/api/autoscaling/groups/:groupId/rollouts` | Roll out a single application image by digest on an existing managed group. Accepts `container` and `digest`. |
 | GET | `/api/autoscaling/rolling-updates` | Recent progress summaries for the selected configuration. |
 | GET | `/api/autoscaling/rolling-updates/:jobId` | Current phase, completion count, bounded events, failure message and non-secret group/LB view metadata for the LB modal, including during master replacement. |
 | POST | `/api/autoscaling/rolling-updates/:jobId/resume` | Resume the stored plan of a failed update. |
@@ -134,6 +135,65 @@ All routes require the selected `configId`. Status contains no application templ
 | POST | `/api/autoscaling/rolling-updates/:jobId/archive` | Archive a failed rolling update after read-only OCI checks confirm that its Container Instances and LB/NLB are gone. The local checkpoint and failure details remain available by job ID. |
 
 Runtime status snapshots are stored in `.ci-compose/runtime.json` and marked `stale` when returned after a temporary OCI outage. `GET /api/oci/container-instances/:instanceId/autoscaling/configuration?configId=...` returns the non-secret deployment settings for UI recovery. Runtime groups reject legacy pause/resume and disable workflows in favor of the 2.0 group controls.
+
+### Image-only rolling updates from CI
+
+Send `POST /api/autoscaling/groups/:groupId/rollouts?configId=…` with `{"container":"php","digest":"sha256:<64 hex characters>"}`. Use the persistent `groupId` reported by `GET /api/oci/container-instances/:instanceId/autoscaling`, including when the master instance OCID changes. The server resolves the active master and checks the selected project's deployment name, backend set, region and compartment. It reads the image repository from OCI and replaces the selected container's image reference with `repository@sha256:…`. The controller image is reserved.
+
+- **202 Accepted** returns `jobId`, a relative `statusUrl` and the job summary. The same group, container and digest return the existing job while it runs, even during the master replacement gap.
+- **200 OK** with `status: "already_deployed"` means the current members already use the requested image and all backends are healthy.
+- **409 Conflict** means that another operation owns the group or a rollout prerequisite failed. Review a failed job before using its existing **Resume** or **Cancel update** controls. **404** indicates the specified active group was unavailable in the selected configuration.
+
+An image change requires a runtime controller with rolling maintenance support, stable group members and at least two healthy backends. For an older controller, apply the current controller through master **Edit → Save** first. CI Compose checkpoints each member's create payload and retry token, pauses controller reconciliation through the existing LB maintenance protocol and replaces members one at a time. The rollout keeps the member count and existing LB/NLB, copies each member's subnet and NSGs, and preserves per-container mounts (including `isReadOnly`), environment and resource limits. OCI allocates the replacement IP addresses. Completion requires the same LB/NLB to report healthy backends for every replacement and OCI to report the target digest on each selected container. If replacement fails after a drain starts, maintenance remains in effect for the job to resume. Master **Edit → Save** continues to use the same rolling engine.
+
+Run the following Bash step from GitHub Actions or Bitbucket Pipelines after publishing the image. Set `CI_COMPOSE_URL`, `CONFIG_ID`, `GROUP_ID` and `IMAGE_DIGEST` in the CI environment. Use the URL of the trusted CI Compose service or the local service when the runner hosts it.
+
+```bash
+set -euo pipefail
+base=${CI_COMPOSE_URL%/}
+payload=$(jq -nc --arg container php --arg digest "$IMAGE_DIGEST" '{container:$container,digest:$digest}')
+if ! response=$(curl --fail-with-body --silent --show-error --max-time 120 \
+  -H 'Content-Type: application/json' --data "$payload" \
+  "$base/api/autoscaling/groups/$GROUP_ID/rollouts?configId=$CONFIG_ID"); then
+  printf '%s\n' "$response" >&2
+  exit 1
+fi
+jq -e '.status == "already_deployed"' <<<"$response" >/dev/null && exit 0
+status_url=$(jq -er '.statusUrl' <<<"$response")
+jq -r '.jobId' <<<"$response"
+
+for ((attempt=0; attempt<360; attempt++)); do
+  job=$(curl -fsS --max-time 15 "$base$status_url")
+  case $(jq -er '.job.status' <<<"$job") in
+    complete) exit 0 ;;
+    failed|cancelled|archived) jq -r '.job.error // .job.message' <<<"$job" >&2; exit 1 ;;
+  esac
+  sleep 5
+done
+printf 'Polling timed out. The job can still be checked at %s\n' "$status_url" >&2
+exit 1
+```
+
+For GitHub Actions, place the CI Compose configuration-store JSON (`schemaVersion`, `configs` and the original configuration IDs) in an Environment secret such as `CI_COMPOSE_CONFIG_STORE`. Expose it as an environment variable from the deployment job or step and provision it as `.ci-compose/configs.json` on the CI Compose host before starting the service. Supply OCI authentication separately as the OCI SDK config file, profile and private key on that host. `ociConfigFile` and `ociConfigProfile` in the shared configuration refer to those credentials without embedding them. Use a protected network or authenticated proxy for remote API access. [GitHub Actions environment secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
+
+For a runner hosting CI Compose, select the deployment Environment with `jobs.<job_id>.environment` and initialize the configuration store after mounting persistent state.
+
+```yaml
+- name: Import CI Compose configuration
+  shell: bash
+  env:
+    CI_COMPOSE_CONFIG_STORE: ${{ secrets.CI_COMPOSE_CONFIG_STORE }}
+  run: |
+    umask 077
+    mkdir -p .ci-compose
+    if [ ! -f .ci-compose/configs.json ]; then
+      jq -e 'select(.schemaVersion == 1 and (.configs | type == "array"))' \
+        <<<"$CI_COMPOSE_CONFIG_STORE" > .ci-compose/configs.json.tmp
+      mv .ci-compose/configs.json.tmp .ci-compose/configs.json
+    fi
+```
+
+Keep `.ci-compose/` on private durable storage for a single CI Compose server. The `.ci-compose/rolling-updates/` checkpoints can contain application environment variables and contain the original retry tokens. Preserve this directory, the configuration IDs and the OCI identity across restarts. A GitHub-hosted runner starts each job with a fresh filesystem. If CI Compose runs on it, restore or mount the same private durable state before the service starts and keep it available throughout the rollout. A long-lived CI Compose service with persistent storage also allows the CI job to end without stopping the server-side update. [GitHub-hosted runner behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#choosing-github-hosted-runners)
 
 ### CI Compose 2.0 group controls
 

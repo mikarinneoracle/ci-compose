@@ -5,20 +5,23 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { RollingJobs } = require('../server/autoscaling/rolling-jobs');
-const { prepareMaster, GROUP_TAG, ROLE_TAG, CONTROL_TAG, OP_TAG } = require('../server/autoscaling/model');
+const { prepareMaster, GROUP_TAG, ROLE_TAG, CONTROL_TAG, OP_TAG, REVISION_TAG, isController } = require('../server/autoscaling/model');
 const { prepareMasterRedeploy } = require('../server/autoscaling/redeploy');
+const { registerRoutes } = require('../server/autoscaling/routes');
+const { MAINTENANCE_TAG, paused } = require('../server/autoscaling/maintenance');
 function fixture(t, { children = 2, minimum = 2, scale = true, runtimeSource = false,
-  vnics = [{ subnetId: 'private', purpose: 'PRIMARY' }] } = {}) {
+  vnics = [{ subnetId: 'private', purpose: 'PRIMARY' }], queue = true, application = {} } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-compose-rolling-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let now = 1000, sequence = 0, blocked = false, loseResponse = false;
   const events = [], instances = new Map(), backends = new Map(), etags = new Map(), tokens = new Map();
   const app = { compartmentId: 'compartment', displayName: 'PHP 2', shape: 'CI.Standard.E4.Flex', shapeConfig: { ocpus: 1, memoryInGBs: 4 },
     freeformTags: { app: '8080' }, volumes: [], vnics,
-    containers: [{ displayName: 'app', imageUrl: 'php:new', environmentVariables: { PRIVATE_TEST_VALUE: 'never-in-status' } }] };
+    containers: [{ displayName: 'app', imageUrl: 'php:new', environmentVariables: { PRIVATE_TEST_VALUE: 'never-in-status' } }], ...application };
   const master = { ...prepareMaster(app, { enabled: true, region: 'eu-frankfurt-1', compartmentId: app.compartmentId, scaleOutEnabled: scale,
     minReplicas: minimum, maxReplicas: 4, rollingUpdate: { drainSeconds: 5 }, startupTimeoutSeconds: 60,
-    loadBalancer: { type: 'lb', backendPort: 8080, create: { displayName: 'PHP LB', subnetIds: ['public'] } } }, runtimeSource ? { stateMode: 'runtime' } : {}), id: 'old-master', lifecycleState: 'ACTIVE', ip: '10.0.0.1' };
+    loadBalancer: { type: 'lb', backendPort: 8080, create: { displayName: 'PHP LB', subnetIds: ['public'] } } },
+  { ...(runtimeSource ? { stateMode: 'runtime' } : {}), ...(queue ? {} : { projectName: 'PHP' }) }), id: 'old-master', lifecycleState: 'ACTIVE', ip: '10.0.0.1' };
   const settings = JSON.parse(master.containers.at(-1).environmentVariables.CI_COMPOSE_AUTOSCALING);
   instances.set(master.id, master); etags.set(master.id, '1'); backends.set(master.ip, 'OK');
   for (let n = 1; n <= children; n++) {
@@ -67,10 +70,211 @@ function fixture(t, { children = 2, minimum = 2, scale = true, runtimeSource = f
   };
   const context = { settings, master: structuredClone(master), control: master.freeformTags[CONTROL_TAG] ? JSON.parse(master.freeformTags[CONTROL_TAG]) : { v: 1, d: settings.minReplicas, p: false, c: 0 }, etag: '1', client };
   const options = { directory, createContext: async () => ({ adapter, client }), clock: () => now, delay: async ms => { now += ms; }, schedule() {} };
-  const jobs = new RollingJobs(options); const job = jobs.start(prepareMasterRedeploy(context, app), { configId: 'selected', requestConfig: {} });
-  return { jobs, job, options, events, instances, settings, backends, adapter,
+  const jobs = new RollingJobs(options); const job = queue ? jobs.start(prepareMasterRedeploy(context, app), { configId: 'selected', requestConfig: {} }) : null;
+  return { jobs, job, options, events, instances, settings, backends, adapter, client,
     blockHealth: value => { blocked = value; }, loseNextCreate: () => { loseResponse = true; } };
 }
+
+const digest = `sha256:${'a'.repeat(64)}`;
+const rolloutBody = { container: 'php', digest };
+const imageUrl = `registry.example:5000/demo/php@${digest}`;
+const rolloutRoute = '/api/autoscaling/groups/:groupId/rollouts';
+const statusRoute = '/api/autoscaling/rolling-updates/:jobId';
+
+function rolloutFixture(t) {
+  const f = fixture(t, { children: 1, queue: false, runtimeSource: true, application: {
+    availabilityDomain: 'AD-1', freeformTags: { php: '8080' },
+    volumes: [{ name: 'secret', volumeType: 'EMPTYDIR' }, { name: 'logs', volumeType: 'EMPTYDIR' }],
+    vnics: [{ subnetId: 'private', purpose: 'PRIMARY', isPublicIpAssigned: false, nsgIds: ['master-nsg'] }],
+    containers: [
+      { displayName: 'php', imageUrl: 'registry.example:5000/demo/php:latest', environmentVariables: { APP_MODE: 'demo' },
+        resourceConfig: { vcpusLimit: 0.5, memoryLimitInGBs: 1 }, volumeMounts: [{ volumeName: 'secret', mountPath: '/secret', isReadOnly: true },
+          { volumeName: 'logs', mountPath: '/var/log', isReadOnly: false }] },
+      { displayName: 'VaultReader', imageUrl: 'vaultreader:2.0.2', environmentVariables: { secret_ocid: 'vault-reference' },
+        volumeMounts: [{ volumeName: 'secret', mountPath: '/secret', isReadOnly: false }] },
+      { displayName: 'LogWriter', imageUrl: 'logwriter:2.0.2', volumeMounts: [{ volumeName: 'logs', mountPath: '/var/log', isReadOnly: true }] }
+    ]
+  } });
+  const child = f.instances.get('child-1');
+  child.containers = child.containers.filter(container => !isController(container));
+  child.vnics[0].nsgIds = ['replica-specific-nsg'];
+  child.containers[0].environmentVariables.APP_MODE = 'replica';
+  const balancer = { id: 'lb', compartmentId: f.settings.compartmentId, lifecycleState: 'ACTIVE', freeformTags: { [GROUP_TAG]: f.settings.groupId } };
+  f.adapter.findBalancer = async () => structuredClone(balancer);
+  f.adapter.getBalancer = async id => { assert.equal(id, balancer.id); return structuredClone(balancer); };
+  f.adapter.readBackendSet = async id => {
+    assert.equal(id, balancer.id);
+    return { backends: [...f.backends.keys()].map(ipAddress => ({ ipAddress, port: f.settings.loadBalancer.backendPort })) };
+  };
+  f.adapter.maintenance = async (id, jobId, action) => {
+    assert.equal(id, balancer.id);
+    f.events.push(`maintenance:${action}`);
+    if (action === 'begin') balancer.freeformTags[MAINTENANCE_TAG] = paused(jobId);
+    else delete balancer.freeformTags[MAINTENANCE_TAG];
+  };
+  f.adapter.containers = async source => source.containers;
+  f.client.getContainerInstance = async ({ containerInstanceId }) => {
+    const { instance, etag } = await f.adapter.getTaggedInstance(containerInstanceId);
+    instance.containers.find(isController).containerId = containerInstanceId;
+    return { containerInstance: instance, etag };
+  };
+  f.client.getContainer = async ({ containerId }) => ({ container: f.instances.get(containerId).containers.find(isController) });
+  const configuration = { id: 'selected', name: 'PHP', config: { projectName: 'PHP', region: f.settings.region, compartmentId: f.settings.compartmentId,
+    ociConfigFile: '/runner/oci/config', ociConfigProfile: 'pipeline' } };
+  const routes = new Map(), providers = [];
+  function register(rollingJobs) {
+    registerRoutes({ get: (path, handler) => routes.set(path, handler), post: (path, handler) => routes.set(path, handler) }, {
+      getScope(req) {
+        const selected = req.query.configId === 'other' ? { ...configuration, id: 'other', config: { ...configuration.config, projectName: 'PHP 2-other' } } : configuration;
+        if (!req.query.configId) throw Object.assign(new Error('configId is required'), { statusCode: 400 });
+        return { configuration: selected, compartmentId: selected.config.compartmentId };
+      }, rollingJobs, getRequestConfig: () => ({}), createProvider: config => providers.push(config), createAdapter: () => f.adapter,
+      createClients: () => ({ containerInstancesClient: f.client })
+    });
+  }
+  register(f.jobs);
+  async function call(path, body, configId = 'selected', jobId) {
+    let status = 200, data;
+    await routes.get(path)({ params: { groupId: f.settings.groupId, jobId }, query: { configId, profile: 'ignore-override' }, body }, {
+      status(code) { status = code; return this; }, json(value) { data = value; }
+    });
+    return { status, data };
+  }
+  return { ...f, register, providers, post: (body = rolloutBody, configId) => call(rolloutRoute, body, configId),
+    poll: jobId => call(statusRoute, undefined, 'selected', jobId) };
+}
+
+test('image-only REST rollout checkpoints both member templates and resumes a lost create response', async t => {
+  const f = rolloutFixture(t);
+  const { status, data } = await f.post();
+  assert.equal(status, 202, data.error);
+  assert.equal(data.statusUrl, `/api/autoscaling/rolling-updates/${data.jobId}?configId=selected`);
+  assert.deepEqual(f.providers, [{ region: f.settings.region, configPath: '/runner/oci/config', profile: 'pipeline' }]);
+  assert.equal((await f.post()).data.jobId, data.jobId);
+  assert.equal((await f.post(rolloutBody, 'other')).status, 404);
+  assert.equal((await f.post({ ...rolloutBody, digest: `sha256:${'b'.repeat(64)}` })).status, 409);
+  assert.deepEqual(f.events, []);
+  const checkpoint = path.join(f.options.directory, `${data.jobId}.json`);
+  const readCheckpoint = () => JSON.parse(fs.readFileSync(checkpoint, 'utf8'));
+  const queued = readCheckpoint();
+  assert.equal(fs.statSync(checkpoint).mode & 0o777, 0o600);
+  assert.deepEqual(queued.plan.details.vnics[0].nsgIds, ['master-nsg']);
+  assert.deepEqual(queued.steps[0].details.vnics[0].nsgIds, ['replica-specific-nsg']);
+  const deleteInstance = f.adapter.deleteGroupInstance;
+  f.adapter.deleteGroupInstance = async (id, role) => {
+    await deleteInstance(id, role);
+    if (id === 'old-master') {
+      const repeated = await f.post();
+      assert.equal(repeated.status, 202, repeated.data.error);
+      assert.equal(repeated.data.jobId, data.jobId, 'the stable group ID works during the master deletion gap');
+    }
+  };
+  f.loseNextCreate();
+  await f.jobs.run(data.jobId);
+  assert.match((await f.poll(data.jobId)).data.job.error, /Lost create response/);
+  const restarted = new RollingJobs(f.options);
+  f.register(restarted);
+  const saved = readCheckpoint();
+  assert.equal(saved.plan.operation.t, queued.plan.operation.t);
+  assert.equal(saved.steps[0].token, queued.steps[0].token);
+  restarted.retry(data.jobId, 'selected');
+  await restarted.run(data.jobId);
+  const final = (await f.poll(data.jobId)).data.job;
+  assert.equal(final.status, 'complete', final.error);
+  assert.equal(f.events.filter(event => event.startsWith('create:')).length, 2);
+  assert.ok(f.events.indexOf('healthy:10.0.1.1') < f.events.indexOf('delete:child-1'));
+  assert.equal(f.events.at(-1), 'maintenance:end');
+  for (const [id, nsg, appMode] of [[final.replacementId, 'master-nsg', 'demo'], ['new-2', 'replica-specific-nsg', 'replica']]) {
+    const replacement = f.instances.get(id);
+    const [php, vault, logs] = replacement.containers;
+    assert.equal(php.imageUrl, imageUrl);
+    assert.equal(php.environmentVariables.APP_MODE, appMode);
+    assert.deepEqual(php.resourceConfig, { vcpusLimit: 0.5, memoryLimitInGBs: 1 });
+    assert.deepEqual(replacement.vnics[0].nsgIds, [nsg]);
+    assert.equal(replacement.freeformTags[REVISION_TAG], data.jobId);
+    assert.deepEqual(php.volumeMounts, [{ volumeName: 'secret', mountPath: '/secret', isReadOnly: true },
+      { volumeName: 'logs', mountPath: '/var/log', isReadOnly: false }]);
+    assert.deepEqual(vault.volumeMounts, [{ volumeName: 'secret', mountPath: '/secret', isReadOnly: false }]);
+    assert.deepEqual(logs.volumeMounts, [{ volumeName: 'logs', mountPath: '/var/log', isReadOnly: true }]);
+    assert.equal(vault.imageUrl, 'vaultreader:2.0.2');
+    assert.equal(logs.imageUrl, 'logwriter:2.0.2');
+  }
+  assert.deepEqual(await f.post(), { status: 200, data: { success: true, status: 'already_deployed' } });
+});
+
+test('simultaneous rollouts reserve one group job and deduplicate matching requests', async t => {
+  const f = rolloutFixture(t);
+  const competing = { ...rolloutBody, digest: `sha256:${'b'.repeat(64)}` };
+  const [first, duplicate, other] = await Promise.all([f.post(), f.post(), f.post(competing)]);
+  assert.equal(first.status, 202, first.data.error);
+  assert.equal(duplicate.data.jobId, first.data.jobId);
+  assert.equal(other.status, 409);
+  assert.equal(f.jobs.list('selected').length, 1);
+  assert.deepEqual(f.events, []);
+});
+
+test('an image rollout cannot overlap a group operation and restarts from a queued checkpoint', async t => {
+  const f = rolloutFixture(t);
+  const operation = { id: 'existing', configId: 'selected', kind: 'restart', deploymentName: 'PHP 2',
+    status: 'running', plan: { settings: f.settings } };
+  // Keep the synthetic ID in memory only. Persisted checkpoints use UUIDs.
+  f.jobs.jobs.set(operation.id, operation);
+  assert.equal((await f.post()).status, 409);
+  assert.deepEqual(f.events, []);
+  f.jobs.jobs.delete(operation.id);
+  const accepted = await f.post();
+  assert.equal(accepted.status, 202, accepted.data.error);
+  const scheduled = [];
+  const restarted = new RollingJobs({ ...f.options, schedule: action => scheduled.push(action) });
+  f.register(restarted);
+  assert.equal((await f.post()).data.jobId, accepted.data.jobId);
+  assert.equal(scheduled.length, 1);
+  await scheduled[0]();
+  assert.equal((await f.poll(accepted.data.jobId)).data.job.status, 'complete');
+});
+
+test('a replacement with the wrong digest stops before the next member is drained', async t => {
+  const f = rolloutFixture(t);
+  const accepted = await f.post();
+  const create = f.adapter.createChild;
+  f.adapter.createChild = async (details, token) => {
+    const result = await create(details, token);
+    f.instances.get(result.id).containers[0].imageUrl = 'registry.example:5000/demo/php:latest';
+    return result;
+  };
+  await f.jobs.run(accepted.data.jobId);
+  assert.match((await f.poll(accepted.data.jobId)).data.job.error, /requested image digest/);
+  assert.equal(f.events.includes('drain:10.0.0.2'), false);
+  assert.equal(f.events.includes('delete:child-1'), false);
+});
+
+test('image rollout rejects wrong scope, unhealthy backends and unreadable templates without OCI writes', async t => {
+  const f = rolloutFixture(t);
+  assert.equal((await f.post(rolloutBody, 'other')).status, 404);
+  assert.equal((await f.post({ ...rolloutBody, digest: 'latest' })).status, 400);
+  f.backends.set('10.0.0.2', 'CRITICAL');
+  const unhealthy = await f.post();
+  assert.equal(unhealthy.status, 409);
+  assert.match(unhealthy.data.error, /two healthy/);
+  f.backends.set('10.0.0.2', 'OK');
+  const readTemplate = f.adapter.replacementTemplate;
+  f.adapter.replacementTemplate = async member => {
+    const result = await readTemplate(member);
+    if (member.id === 'child-1') result.master.vnics = [];
+    return result;
+  };
+  const incomplete = await f.post();
+  assert.equal(incomplete.status, 409);
+  assert.match(incomplete.data.error, /incomplete create settings/);
+  assert.deepEqual(f.jobs.list('selected'), []);
+  assert.deepEqual(f.events, []);
+  f.adapter.replacementTemplate = readTemplate;
+  const accepted = await f.post();
+  f.backends.set('10.0.0.2', 'CRITICAL');
+  await f.jobs.run(accepted.data.jobId);
+  assert.match((await f.poll(accepted.data.jobId)).data.job.error, /two healthy/);
+  assert.deepEqual(f.events, []);
+});
 
 test('rolling update drains and replaces one member at a time, waiting for health before the next deletion', async t => {
   const f = fixture(t); await f.jobs.run(f.job.id);

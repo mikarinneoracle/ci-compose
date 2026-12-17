@@ -145,7 +145,9 @@ function prepareMaster(details, input, context) {
   const master = structuredClone(details);
   master.freeformTags = tags;
   master.containerRestartPolicy = 'ALWAYS';
-  master.containers = master.containers.map(c => ({ ...c, freeformTags: { ...tags } }));
+  master.containers = master.containers.map(c => ({ ...c, freeformTags: {
+    ...(context?.preserveContainerTags ? c.freeformTags : {}), ...tags
+  } }));
   const logWriters = master.containers.filter(isControllerLogWriter);
   if (logWriters.length > 1) fail('Configure only one LogWriter for the controller log');
   let logMount;

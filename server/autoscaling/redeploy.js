@@ -37,11 +37,12 @@ function prepareMasterRedeploy(context, applicationDetails) {
   const hash = createHash('sha256').update(JSON.stringify(applicationDetails)).digest('hex');
   if (context.pending && context.pending.h !== hash) conflict('A master redeployment is pending. Retry with the same application settings before making other changes');
   const operation = context.pending || { k: 'redeploy', t: randomUUID(), a: Date.now(), h: hash, p: context.control.p };
-  const details = prepareMaster(applicationDetails, context.settings, { region: context.settings.region, groupId: context.settings.groupId, stateMode: context.stateMode });
+  const details = prepareMaster(applicationDetails, context.settings, { region: context.settings.region,
+    groupId: context.settings.groupId, stateMode: context.stateMode, preserveContainerTags: context.preserveContainerTags });
   details.freeformTags[OP_TAG] = operation.t;
   if (context.stateMode !== 'runtime') details.freeformTags[CONTROL_TAG] = tagValue({ v: 1, d: context.control.d, p: operation.p, c: operation.a, s: 'STARTING' });
   if (Object.keys(details.freeformTags).length + (context.stateMode === 'runtime' ? 0 : 2) > 10) conflict('Master redeployment requires one additional tag slot for its retry token');
-  details.containers = details.containers.map(container => ({ ...container, freeformTags: { ...details.freeformTags } }));
+  details.containers = details.containers.map(container => ({ ...container, freeformTags: { ...container.freeformTags, ...details.freeformTags } }));
   return { ...context, operation, details };
 }
 

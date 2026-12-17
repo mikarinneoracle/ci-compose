@@ -10,9 +10,26 @@ const { LocalRuntimeState } = require('./runtime-cache');
 const { Controller } = require('./controller');
 const { operationPlan } = require('./group-operations');
 const { buildGroupTerraform } = require('./terraform-export');
+const { requestImageRollout } = require('./image-rollout');
 
 function registerRoutes(app, { getScope, getRequestConfig, createProvider, createClients, rollingJobs, runtimeCache, gatewayLifecycle, listConfiguredSubnets = listSubnets, saveDisabledConfiguration = async () => { throw new Error('Configuration persistence is unavailable'); }, createAdapter = (provider, settings) => new OciAdapter(provider, settings) }) {
   if (rollingJobs) {
+    app.post('/api/autoscaling/groups/:groupId/rollouts', async (req, res) => {
+      try {
+        const { configuration, compartmentId } = getScope(req);
+        const { region, ociConfigFile, ociConfigProfile } = configuration.config;
+        if (!region) return res.status(400).json({ success: false, error: 'The selected configuration must have an OCI region' });
+        const requestConfig = { ...getRequestConfig({}), region,
+          ...(ociConfigFile ? { configPath: ociConfigFile } : {}), ...(ociConfigProfile ? { profile: ociConfigProfile } : {}) };
+        const result = await requestImageRollout({ configuration, compartmentId, groupId: req.params.groupId, body: req.body,
+          requestConfig, createClient: () => createClients(requestConfig).containerInstancesClient,
+          createAdapter: settings => createAdapter(createProvider(requestConfig), settings), rollingJobs, gatewayLifecycle });
+        if (!result.job) return res.json({ success: true, status: result.status });
+        const { job } = result;
+        const statusUrl = `/api/autoscaling/rolling-updates/${encodeURIComponent(job.id)}?configId=${encodeURIComponent(configuration.id)}`;
+        return res.status(202).json({ success: true, jobId: job.id, statusUrl, job });
+      } catch (error) { return res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
+    });
     app.get('/api/autoscaling/rolling-updates', (req, res) => {
       try { const { configuration } = getScope(req); res.json({ success: true, jobs: rollingJobs.list(configuration.id) }); }
       catch (error) { res.status(error.statusCode || 500).json({ success: false, error: error.message }); }
