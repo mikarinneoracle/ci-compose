@@ -8,6 +8,16 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 
 > **CI Compose 2.0.2:** This stable release adds OCI API Gateway routing and security updates to the load balancing, deployment groups, automatic scale-out and rolling updates introduced in 2.0. The previous published 1.0 code is preserved on the [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0).
 
+## Latest updates
+
+- **Wait cursor for dialogs.** Deployment details, Load Balancer Details and other dialogs that fetch data show a wait cursor while opening.
+- **Archive failed rolling updates.** Open **Update stopped** and select **Archive failed update**. CI Compose verifies that the group's Container Instances and LB/NLB are gone, removes the row and keeps the job diagnostics. [Rolling update recovery](docs/ROLLING_UPDATES.md#recovery-before-the-first-resource-change-2026-11-03)
+- **Preserve Container Instance NSGs during rolling updates.** CI Compose reads the master's VNICs from OCI before draining it and carries their NSG associations into the replacement for interfaces that retain their role and subnet. Replacement replicas inherit the new master's NSGs. [Rolling update workflow](docs/ROLLING_UPDATES.md#user-workflow)
+- **Manage LB/NLB NSGs in OCI.** Attach existing NSGs to the provisioned load balancer through the OCI Console or CLI. [Networking guide](docs/AUTOSCALING.md#networking)
+- **OCI API Gateway card.** Minimize the card from its header. Each saved template shows its newest available deployment link, and each route can select a Container Instance or the deployment's LB/NLB listener. [OCI API Gateway](#oci-api-gateway)
+- **Gateway continuity during deployment edits.** Enabling load balancing on an existing deployment keeps its API Gateway, API deployment and endpoint. CI Compose removes the previous Container Instance once the replacement is active, while the Gateway update proceeds independently. [OCI API Gateway](#oci-api-gateway)
+- **PHP autoscaling lab.** The lab has separate readiness and liveness endpoints, and its image supports a read-only root filesystem with writable `/tmp`. [PHP lab](labs/autoscaling-php/README.md)
+
 ## Features
 
 - Create and manage OCI Container Instances
