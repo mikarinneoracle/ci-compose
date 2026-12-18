@@ -164,6 +164,8 @@ Static OCI tags identify the group, role, deployment revision and compact config
 
 ## Benefits of using sidecars
 
+> **Demo and test use only.** The bundled Sidecar Gallery images (OsReader, VaultReader, LogWriter and AdbWallet) and the CIComposeAutoscaler image are provided for demos, labs and evaluation. Do not deploy these images in production. See the [sidecar security and release notes](docs/SECURITY_2.0.2.md).
+
 - **Faster changes without full redeploys**
 Update configs, certs, or tooling by rebuilding only the sidecar container.
 - **Clear separation of concerns**
