@@ -221,7 +221,7 @@
                                                 <fieldset id="autoscalingFields" disabled hidden>
                                                     <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="asScaleOut" onchange="confirmAutomaticScaleOut()"><label class="form-check-label" for="asScaleOut">Enable automatic scale-out</label></div>
                                                     <div class="row g-3">
-                                                        <div class="col-md-6"><label for="asImage" class="form-label">Controller image (built for the selected architecture)</label><input id="asImage" type="text" class="form-control" value="mikarinneoracle/ci-sidecar-autoscaler:2.0.2" required></div>
+                                                        <div class="col-md-6"><label for="asImage" class="form-label">Controller image (built for the selected architecture)</label><input id="asImage" type="text" class="form-control" value="mikarinneoracle/ci-sidecar-autoscaler:2.0.3" required></div>
                                                         <div class="col-md-6"><label for="asType" class="form-label">Load balancer type</label><select id="asType" class="form-select" onchange="toggleAutoscalingForm()"><option value="lb">OCI Load Balancer</option><option value="nlb">OCI Network Load Balancer</option></select></div>
                                                         <div class="col-12" id="asNew"><div class="row g-3">
                                                         <div class="col-md-6"><label for="asLbName" class="form-label">Load balancer name</label><input id="asLbName" type="text" class="form-control" value="" required></div>
@@ -1042,15 +1042,15 @@
                                                 <h6 class="mt-4 mb-3">Step 2: Select Base Image</h6>
                                                 <p class="small text-muted mb-2">Edit <code>Dockerfile.oci_cli</code> and uncomment/select the base image you want to use:</p>
                                                 <pre class="bg-light p-3 rounded small mb-3"><code># Select the base image for the sidecar
-FROM mikarinneoracle/ci-sidecar-os:2.0.2
-#FROM mikarinneoracle/ci-sidecar-log:2.0.2
-#FROM mikarinneoracle/ci-sidecar-vault:2.0.2
-#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.2
+FROM mikarinneoracle/ci-sidecar-os:2.0.3
+#FROM mikarinneoracle/ci-sidecar-log:2.0.3
+#FROM mikarinneoracle/ci-sidecar-vault:2.0.3
+#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.3
 # For ARM64 architecture, use:
-#FROM mikarinneoracle/ci-sidecar-os:2.0.2
-#FROM mikarinneoracle/ci-sidecar-log:2.0.2
-#FROM mikarinneoracle/ci-sidecar-vault:2.0.2
-#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.2</code></pre>
+#FROM mikarinneoracle/ci-sidecar-os:2.0.3
+#FROM mikarinneoracle/ci-sidecar-log:2.0.3
+#FROM mikarinneoracle/ci-sidecar-vault:2.0.3
+#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.3</code></pre>
                                                 
                                                 <h6 class="mt-4 mb-3">Step 3: Adjust Configuration (if needed)</h6>
                                                 <p class="small text-muted mb-2">

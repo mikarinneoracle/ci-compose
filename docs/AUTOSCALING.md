@@ -23,7 +23,7 @@ flowchart LR
 1. Save/select a shared configuration with the target region and compartment. Configure the application's port, volumes and optional FSS normally.
 2. Open the main page's **LB and Auto Scaling → + Add** box. Select **Enable Load Balancing**. Automatic scale-out is enabled separately with **Enable automatic scale-out**. Select the backend port from the configuration’s ports; no application container name is required. The port must be assigned to a container in the deployment.
 3. Choose OCI LB or NLB, its name, listener, visibility and one existing subnet. The backend set name is derived from the shared configuration name, converted to allowed characters and limited to 32 characters. The subnet list is fetched with OCI CLI using the selected shared configuration’s profile, region and compartment; the saved LB subnet or configuration default subnet is selected when available. OCI CLI must be installed on the server. The controller discovers its own balancer using `ciComposeGroup`, creates it if missing, and reconciles the group’s backend set, readiness policy and listener. New configurations cannot adopt an arbitrary existing LB/NLB OCID. Each new master deployment receives a new group UUID.
-4. Enter the controller image `mikarinneoracle/ci-sidecar-autoscaler:2.0.2`. The single version tag contains amd64 and arm64 variants. The controller is injected automatically; do not add it from the ordinary sidecar gallery or copy it manually.
+4. Enter the controller image `mikarinneoracle/ci-sidecar-autoscaler:2.0.3`. The single version tag contains amd64 and arm64 variants. The controller is injected automatically; do not add it from the ordinary sidecar gallery or copy it manually.
 5. Configure an HTTP readiness endpoint, select its port from the configuration’s ports, expected status and timeout. For TCP/UDP applications this is a separate application readiness endpoint. HTTP probes require HTTP-accessible backends; HTTPS listener/certificate management and HTTPS-encrypted backend probes are not implemented.
 6. Optionally enable automatic scale-out and select its signal and maximum replica count. Configure minimum and maximum instances, including the master. The controller creates the minimum immediately. With automatic scale-out disabled, the group starts at its minimum and does not grow based on load. Set minimum 2 or more for updates with a serving peer. Configure the rolling update drain time (default 30 seconds).
 7. Configure the shared dynamic group and its policies through **Policies Setup** before deployment, then save the configuration. Deployment does not create master-specific IAM resources. For an existing deployment without a controller, open its details and use **Edit → Save**: review the notice and confirmation to create a replacement master with the controller, then delete the original instance. IP addresses may change and ephemeral data is lost. If replacement creation fails, the original is retained. This does not wait for LB readiness or IAM propagation before removing the original. For a new deployment, review the full deployment summary and create the master through **Create**. For an existing master, **Edit → Save** queues a server-side rolling update of the master and replicas. Each backend is drained and each replacement must become healthy before the next member is removed. Saved instance bounds, scale-out enablement, scaling signal/probe, cooldown and drain time apply only through this Save. A progress dialog follows the operation. The master is deleted before its replacement is created; healthy replicas serve during this interval. See [Rolling application updates](ROLLING_UPDATES.md) for fixed-size groups, resizing, availability requirements and failure recovery.
@@ -155,7 +155,7 @@ Save this under `projectResources.autoscaling` alongside the existing ports, vol
   "enabled": true,
   "scaleOutEnabled": true,
   "automatePolicies": false,
-  "controllerImage": "mikarinneoracle/ci-sidecar-autoscaler:2.0.2",
+  "controllerImage": "mikarinneoracle/ci-sidecar-autoscaler:2.0.3",
   "minReplicas": 1,
   "maxReplicas": 3,
   "cooldownSeconds": 300,
@@ -194,9 +194,9 @@ npm ci
 npm test
 # The controller has its own minimal, version-locked SDK package set.
 # Requires Docker Hub authentication as an account allowed to push to mikarinneoracle:
-./scripts/publish-autoscaler.sh 2.0.2
+./scripts/publish-sidecars.sh 2.0.3 --local
 # Verify that the registry manifest contains both platforms:
-docker buildx imagetools inspect mikarinneoracle/ci-sidecar-autoscaler:2.0.2
+docker buildx imagetools inspect mikarinneoracle/ci-sidecar-autoscaler:2.0.3
 ```
 
 The publish script builds `linux/amd64,linux/arm64` with `Dockerfile.autoscaler` and pushes only the versioned Docker Hub tag. It does not overwrite the existing sidecar images or publish `latest`. Deployment injects `CI_COMPOSE_AUTOSCALING` with non-secret settings; OCI supplies Resource Principal authentication. No host OCI keys are embedded in the image.
@@ -272,6 +272,10 @@ The current `0.1.1` index is `sha256:11f1dc3f68b9c66bf268c8603ffda5545666904029a
 
 After the controller upgrade, the selected three-member PHP group completed its rolling restart. A fresh scoped status read showed all three members ACTIVE, three OK backends and no active rolling operation. This is an observed successful lifecycle test, not verification of changed application image contents or uninterrupted traffic. The main-list refresh race that could leave an old UPDATING badge visible was repaired with overlapping-load and cache-commit regression coverage. Current local suite: 197 passed.
 
+
+## Sidecars 2.0.3
+
+The controller and gallery default to 2.0.3 for new configurations. Check volume ownership and update saved image references explicitly. [Release notes and image digests](../sidecars/README.md)
 
 ## Security and unified sidecar release 2.0.2 — 2026-12-01
 

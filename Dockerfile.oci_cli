@@ -1,22 +1,10 @@
-# Select the base image for the sidecar that you want to build with your own IAM credentials with OCI CLI config
-FROM mikarinneoracle/ci-sidecar-os:2.0.2
-#FROM mikarinneoracle/ci-sidecar-log:2.0.2
-#FROM mikarinneoracle/ci-sidecar-vault:2.0.2
-#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.2
-#FROM mikarinneoracle/ci-sidecar-os:2.0.2
-#FROM mikarinneoracle/ci-sidecar-log:2.0.2
-#FROM mikarinneoracle/ci-sidecar-vault:2.0.2
-#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.2
+# Private use only. This image includes OCI credentials. Never distribute it.
+# Select one multi-platform base image.
+FROM mikarinneoracle/ci-sidecar-os:2.0.3
+#FROM mikarinneoracle/ci-sidecar-log:2.0.3
+#FROM mikarinneoracle/ci-sidecar-vault:2.0.3
+#FROM mikarinneoracle/ci-sidecar-adbwallet:2.0.3
 
-RUN echo "**** WARNING ***"
-RUN echo "**** THIS CONTAINER CONTAINS OCI CREDENTIALS - DO NOT DISTRIBUTE ***"
-RUN echo "Copy your OCI CLI .oci dir under this dir before running this Dockerfile"
-RUN echo "This build expects a default OCI CLI config with profile 'DEFAULT', adjust as necessary"
-ADD .oci/config /
-ADD .oci/oci_api_key.pem /
-RUN chmod 600 /config
-RUN chmod 600 /oci_api_key.pem
-RUN sed -i '/^key_file/d' /config
-RUN echo "key_file = /oci_api_key.pem" >> /config
-
-CMD [ "node", "index.js" ]
+COPY --chown=1000:1000 --chmod=0600 .oci/config /config
+COPY --chown=1000:1000 --chmod=0600 .oci/oci_api_key.pem /oci_api_key.pem
+RUN ["node", "-e", "const fs = require('node:fs'); const config = fs.readFileSync('/config', 'utf8'); fs.writeFileSync('/config', config.replace(/^key_file.*$/gm, '') + '\\nkey_file = /oci_api_key.pem\\n');"]

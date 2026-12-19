@@ -2,16 +2,18 @@
 // Local image contracts with synthetic OCI responses. No cloud requests or credentials.
 // DOCKER_CONTEXT=colima node scripts/test-sidecar-images.js [version]
 const { execFileSync } = require('node:child_process');
-const version = process.argv[2] || require('../package.json').version;
+const version = process.argv[2] || require('../server/autoscaling/package.json').version;
 if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) throw new Error('Invalid image version');
 function contract(kind, expectedVersion) {
   const assert = require('node:assert/strict');
   const fs = require('node:fs');
-  const vm = require('node:vm');
   const { Readable } = require('node:stream');
-  const { EventEmitter } = require('node:events');
+  const { pipeline } = require('node:stream/promises');
   const path = require('node:path');
   assert.equal(process.version, 'v22.23.5');
+  assert.equal(process.getuid(), 1000);
+  assert.equal(process.getgid(), kind === 'log' ? 33 : 1000);
+  assert.equal(fs.existsSync('/bin/sh'), false);
   const pkg = require(kind === 'autoscaler' ? './server/autoscaling/package.json' : './package.json');
   assert.equal(pkg.version, expectedVersion);
   for (const file of ['/config','/oci_api_key.pem','/app/.oci','/.oci','/app/secret.txt','/app/log.data',
@@ -21,7 +23,7 @@ function contract(kind, expectedVersion) {
     const settings = normalizeSettings({ enabled: true, compartmentId: 'test-compartment', region: 'eu-frankfurt-1',
       loadBalancer: { type: 'lb', backendPort: 8080, create: { displayName: 'Test', subnetIds: ['test-subnet'] } } });
     assert.equal(settings.loadBalancer.backendPort, 8080);
-    new vm.Script(fs.readFileSync('./server/autoscaling/run.js','utf8'));
+    require('./server/autoscaling/run');
     return;
   }
   const serviceName = { os: 'oci-objectstorage', log: 'oci-loggingingestion', vault: 'oci-secrets', adbwallet: 'oci-database' }[kind];
@@ -48,18 +50,15 @@ function contract(kind, expectedVersion) {
       return { value: Readable.from([wallet]) };
     }
   }
-  class Tail extends EventEmitter { async start() { this.emit('data', Buffer.from('synthetic-log-line')); } }
-  const service = { ...realService, [className]: Client };
-  const context = vm.createContext({ Buffer, Set,
-    console: { log: (...args) => logs.push(args.join(' ')), error: (...args) => { throw new Error(args.join(' ')); } },
-    require: name => name === 'oci-common' ? { ResourcePrincipalAuthenticationDetailsProvider: { builder: async () => ({}) } }
-      : name === serviceName ? service : name === '@logdna/tail-file' ? Tail : require(name),
-    process: { env, on() {}, exit() { throw new Error('Unexpected exit'); } },
-    setInterval: () => 1, clearInterval() {}, setTimeout() { throw new Error('Unexpected retry'); }
-  });
-  const source = fs.readFileSync('./index.js','utf8').replace(/start\(\);\s*$/, 'globalThis.started = start();');
-  vm.runInContext(source, context);
-  return Promise.resolve(context.started).then(() => {
+  Object.assign(process.env, env);
+  const sidecar = require('./index');
+  const client = new Client();
+  const oldLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  const result = kind === 'log'
+    ? pipeline(Readable.from(['synthetic-log-line']), sidecar.sink(client))
+    : sidecar.refresh(client);
+  return result.then(() => {
     if (kind === 'os') assert.equal(fs.readFileSync(path.join(root,'nested/config.txt'),'utf8'), 'synthetic-object');
     if (kind === 'vault') assert.equal(fs.readFileSync(env.secrets_file,'utf8'), secret);
     if (kind === 'log') {
@@ -69,7 +68,7 @@ function contract(kind, expectedVersion) {
     }
     if (kind === 'adbwallet') assert.equal(fs.readFileSync(path.join(root,'nested/tnsnames.ora'),'utf8'), 'synthetic-wallet');
     assert.ok(logs.every(line => !line.includes(secret) && !line.includes(password)));
-  }).finally(() => fs.rmSync(root, { recursive: true, force: true }));
+  }).finally(() => { console.log = oldLog; fs.rmSync(root, { recursive: true, force: true }); });
 }
 for (const kind of ['os','log','vault','adbwallet','autoscaler']) {
   for (const arch of ['arm64','amd64']) {

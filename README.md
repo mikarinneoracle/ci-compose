@@ -10,6 +10,8 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 
 ## Latest updates
 
+- **Sidecars 2.0.3 released.** All five images run as a non-root user. This release adds secret refresh, log delivery retries, safer object downloads and tighter wallet permissions. [What's new in sidecars 2.0.3](sidecars/README.md)
+- **Sidecar source code now available.** Review, adapt and build OsReader, VaultReader, LogWriter and AdbWallet from the [reference implementations](sidecars/). [Build and test locally](sidecars/README.md#build-and-test-locally)
 - **Container-level OCI resource principal access.** Turn on **Disable OCI resource principal access** in an application container's editor while leaving it off for sidecars that use OCI services. The setting round-trips through Compose YAML, and the `ciComposeResourcePrincipals` deployment tag records the selected settings. Image-only updates preserve each member's live OCI settings. [Container Instances REST fields](LOCAL_REST_ENDPOINTS.md#container-instances)
 - **Image-only rolling update API.** GitHub Actions and Bitbucket Pipelines can roll out one application image by SHA-256 digest and poll the existing rolling update job. CI Compose preserves each member's mounts and VNIC settings and verifies the digest and backend health on the same load balancer. [API and CI example](LOCAL_REST_ENDPOINTS.md#image-only-rolling-updates-from-ci)
 - **Wait cursor for dialogs.** Deployment details, Load Balancer Details and other dialogs that fetch data show a wait cursor while opening.
@@ -41,7 +43,7 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 
 > **No Lock-in:** Everything created with CI Compose is a standard OCI Container Instance. You can stop using CI Compose at any time and continue managing your container instances directly through the OCI Console, CLI, or any other OCI-compatible tool. There is no vendor lock-in or proprietary format.
 
-> **2.0.2 release:** all five sidecar `2.0.2` tags are published for AMD64 and ARM64. All ten published images were CVE-scanned with zero known findings. See [security evidence and image digests](docs/SECURITY_2.0.2.md).
+> **Sidecars 2.0.3** are available on Docker Hub for AMD64 and ARM64. [Verification results and image digests](sidecars/README.md#verification)
 
 ## Release references
 
@@ -49,7 +51,7 @@ CI Compose is a comprehensive management tool designed for Oracle Cloud Infrastr
 and tag `latest` points to the same commit. The previous remote main is preserved
 unchanged as branch and tag [`2.0.0`](https://github.com/mikarinneoracle/ci-compose/tree/2.0.0).
 That backup is a source snapshot; its original internal version metadata is kept.
-Sidecar Docker tags are versioned separately as `:2.0.2`; their old and `latest`
+Sidecar Docker tags are versioned separately as `:2.0.3`; their old and `latest`
 Docker tags are not overwritten by this release.
 
 ## OCI API Gateway
@@ -104,7 +106,7 @@ Existing gateway subnet/visibility and route prefix are immutable here. See the
 
 The **LB and Auto Scaling** configuration card defines an OCI Load Balancer (LB) or Network Load Balancer (NLB), backend port, readiness check and minimum/maximum instance counts. Counts include the master. Automatic scale-out is optional: with it OFF, the controller maintains the configured minimum without adding instances in response to load.
 
-The [`mikarinneoracle/ci-sidecar-autoscaler:2.0.2`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) controller is added automatically to the master. One image tag supports x86/amd64 and ARM/arm64. Replicas receive every application container and sidecar, including LogWriter, with the same environment and volume mounts; only the controller is excluded. Each deployment group creates its own LB/NLB and identifies its resources using a shared group tag. Adopting an arbitrary existing balancer is not supported.
+The [`mikarinneoracle/ci-sidecar-autoscaler:2.0.3`](https://hub.docker.com/r/mikarinneoracle/ci-sidecar-autoscaler) controller is added automatically to the master. One image tag supports x86/amd64 and ARM/arm64. Replicas receive every application container and sidecar, including LogWriter, with the same environment and volume mounts; only the controller is excluded. Each deployment group creates its own LB/NLB and identifies its resources using a shared group tag. Adopting an arbitrary existing balancer is not supported.
 
 ### Configure and apply
 
@@ -139,7 +141,7 @@ For a running, healthy LB-backed group, the master's **Restart group** performs 
 
 The LB/NLB resource, IP, listener, Container Instance IDs and deployed configuration remain. Backend drain flags and the temporary maintenance tag change during the operation. At least one healthy peer must remain before restarting a member of a multi-instance group. A single-instance group has an interruption; drain time limits and application behavior can still affect long-lived connections. [OCI stop/restart discards ephemeral storage](https://docs.oracle.com/en-us/iaas/Content/container-instances/restarting-a-container-instance.htm); use external persistent storage for data that must survive.
 
-**Upgrade first:** rolling restart requires the updated `mikarinneoracle/ci-sidecar-autoscaler:2.0.2` controller with maintenance acknowledgement. Apply it once through master **Edit → Save** before using this feature on an existing group. An older controller cannot acknowledge the pause, so no member is restarted; cancel that preflight, upgrade, then retry. Pause failures before any drain/restart can be cancelled; later failures retain the pause and use **Resume update**. Completed member cycles are not repeated after lost responses or a server restart.
+**Upgrade first:** rolling restart requires the updated `mikarinneoracle/ci-sidecar-autoscaler:2.0.3` controller with maintenance acknowledgement. Apply it once through master **Edit → Save** before using this feature on an existing group. An older controller cannot acknowledge the pause, so no member is restarted; cancel that preflight, upgrade, then retry. Pause failures before any drain/restart can be cancelled; later failures retain the pause and use **Resume update**. Completed member cycles are not repeated after lost responses or a server restart.
 
 **Stop group** continues to stop the controller first and then every replica, leaving the LB/NLB allocated with drained backends; deployed Gateway routes return 503. **Restart group** on an already stopped/mixed-state group (or without an ACTIVE LB) uses the coordinated start/restart path: replicas first, master last. It undrains the restarted backends and restores Gateway HTTP routes. That recovery path is not advertised as uninterrupted rolling image refresh. Replica individual lifecycle controls remain unavailable. All operations preview the group and require confirmation; progress is in the LB modal. Controller image compatibility, new image contents and availability must be verified in the target OCI environment; local regression coverage is not cloud acceptance.
 
@@ -164,7 +166,9 @@ Static OCI tags identify the group, role, deployment revision and compact config
 
 ## Benefits of using sidecars
 
-> **Demo and test use only.** The bundled Sidecar Gallery images (OsReader, VaultReader, LogWriter and AdbWallet) and the CIComposeAutoscaler image are provided for demos, labs and evaluation. Do not deploy these images in production. See the [sidecar security and release notes](docs/SECURITY_2.0.2.md).
+> **Demo and test use only.** The bundled Sidecar Gallery images (OsReader, VaultReader, LogWriter and AdbWallet) and the CIComposeAutoscaler image are provided for demos, labs and evaluation. Do not deploy these images in production. See the [sidecar release notes](sidecars/README.md).
+>
+> For production, build and maintain sidecar images for your workload. Review their code and dependencies, grant only the OCI permissions they need, and test how they handle secrets, shared volumes and service failures. Scan images before release and keep their dependencies patched.
 
 - **Faster changes without full redeploys**
 Update configs, certs, or tooling by rebuilding only the sidecar container.
@@ -206,7 +210,7 @@ Gain multi-container and sidecar benefits without managing Kubernetes clusters.
 
 **Beta validation:** local regression tests cover configuration validation, controller behavior, rolling updates, recovery and group operations. A hands-on OCI LB/PHP acceptance run has demonstrated initial LB/backend creation, rolling updates, replica sidecar retention, automatic scale-out from two to three instances with all three backends healthy, and group deletion. This does not establish production readiness or equivalent cloud acceptance for every NLB, architecture and failure scenario. Maximum-four scale-out has not yet been demonstrated in that run. A subsequent three-member OCI rolling restart completed successfully; a scoped live read confirmed all members ACTIVE, all backends healthy and the operation released. Application-image version changes and uninterrupted HTTP traffic during that restart were not independently verified.
 
-The app version is **2.0.2**; the controller and four gallery sidecars use the unified **2.0.2** multi-platform release. The unrelated PHP lab application remains **0.1.0**. The [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0) preserves the remote main revision from before this beta publication. See [rolling update documentation](docs/ROLLING_UPDATES.md) before operating managed groups.
+The app version is **2.0.2**. The controller and four gallery sidecars use the **2.0.3** multi-platform release. The unrelated PHP lab application remains **0.1.0**. The [`1.0.0` branch](https://github.com/mikarinneoracle/ci-compose/tree/1.0.0) preserves the remote main revision from before this beta publication. See [rolling update documentation](docs/ROLLING_UPDATES.md) before operating managed groups.
 
 ## Earlier changes in 1.0.0
 
@@ -358,7 +362,7 @@ for nodemon and readdir-glob remove the remaining vulnerable matcher versions.
 Keep both overrides until the upstream packages require a patched matcher.
 
 Use the Node version from `.nvmrc` before `npm ci` and restarting the server.
-This repository update does not replace an already installed system Node binary. Gallery and controller images use the unified `2.0.2` tag for both architectures; saved deployments retain their explicit old image references until reviewed and updated.
+This repository update does not replace an already installed system Node binary. Gallery and controller images use the unified `2.0.3` tag for both architectures; saved deployments retain their explicit old image references until reviewed and updated.
 Rebuild and deploy the autoscaler and Node lab images to apply their pinned base
 image updates; running containers and previously published images are unchanged.
 Run `npm audit` here and `npm --prefix server/autoscaling audit` to check both
